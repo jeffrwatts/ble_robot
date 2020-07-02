@@ -1,0 +1,578 @@
+#include <SPI.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <Adafruit_MotorShield.h>
+#include <bluefruit.h>
+
+#define BUTTON_A  9
+#define BUTTON_B  6
+#define BUTTON_C  5
+
+Adafruit_MotorShield AFMS = Adafruit_MotorShield(); 
+Adafruit_DCMotor* right_motor = AFMS.getMotor(1);
+Adafruit_DCMotor* left_motor = AFMS.getMotor(2);
+Adafruit_SSD1306 display = Adafruit_SSD1306(128, 32, &Wire);
+
+// OTA DFU service
+BLEDfu bledfu;
+
+// Uart over BLE service
+BLEUart bleuart;
+
+// Function prototypes for packetparser.cpp
+uint8_t readPacket (BLEUart *ble_uart, uint16_t timeout);
+float   parsefloat (uint8_t* buffer);
+int     parseshort (uint8_t* buffer);
+void    printHex   (const uint8_t * data, const uint32_t numBytes);
+
+// Packet buffer
+extern uint8_t packetbuffer[];
+
+#define RH_ENCODER_A 13
+#define RH_ENCODER_B 12
+#define LH_ENCODER_A 11
+#define LH_ENCODER_B 10
+
+// robot state
+float x = 0;
+float y = 0;
+float theta = 0;
+float t = 0;
+float dt = 0;
+
+long prev_right_ticks = 0;
+long prev_left_ticks = 0;
+
+// wheel encoder counts
+volatile long right_count = 0;
+volatile long left_count = 0;
+
+// PID
+float E_k = 0;
+float e_k_prev = 0;
+
+float Kp = 2.0;
+float Ki = 0.0;
+float Kd = 0.0;
+
+// robot characteristics
+float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
+float L = 0.47917; // 5 7/8" = 0.47917 feet.
+float ticks_per_rev = 3575.0855;
+float ft_per_tick = 2*PI*R/ticks_per_rev;
+
+// Measured from measureWheelSpeed
+float motor_max_rps = 0.6703;    // right motors at 255.
+float motor_min_rps = 0.0731;    // right motor at 50.  (lowest is left 0.0310 at 45; right 0.0368 at 34).
+float motor_slope = 348.6960;   // use polyfit from matlab (x, y, 1)
+long motor_intersect = 23.0365; // use polyfit from matlab (x, y, 1)
+
+float vel_max = motor_max_rps * 2 * PI;
+float vel_min = motor_min_rps * 2 * PI;
+
+// Goal
+float x_goal = 0;
+float y_goal = 0;
+
+float velocity = 0.3;
+
+boolean running = false;
+
+void setup() {
+  Serial.begin(9600);
+ 
+  // SSD1306_SWITCHCAPVCC = generate display voltage from 3.3V internally
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C); // Address 0x3C for 128x32
+  
+  // Show image buffer on the display hardware.
+  // Since the buffer is intialized with an Adafruit splashscreen
+  // internally, this will display the splashscreen.
+  display.display();
+  delay(1000);
+ 
+  // Clear the buffer.
+  display.clearDisplay();
+  display.display();
+ 
+  pinMode(BUTTON_A, INPUT_PULLUP);
+  pinMode(BUTTON_B, INPUT_PULLUP);
+  pinMode(BUTTON_C, INPUT_PULLUP);
+
+  pinMode(RH_ENCODER_A, INPUT_PULLUP);
+  pinMode(RH_ENCODER_B, INPUT_PULLUP);
+  pinMode(LH_ENCODER_A, INPUT_PULLUP);
+  pinMode(LH_ENCODER_B, INPUT_PULLUP);
+
+  Bluefruit.begin();
+  Bluefruit.setTxPower(4);    // Check bluefruit.h for supported values
+  Bluefruit.setName("Robot");
+
+  // To be consistent OTA DFU should be added first if it exists
+  bledfu.begin();
+
+  // Configure and start the BLE Uart service
+  bleuart.begin();
+
+  // Set up and start advertising
+  startAdv();
+
+  attachInterrupt(digitalPinToInterrupt(RH_ENCODER_A), rightEncoderEvent, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(RH_ENCODER_B), rightEncoderEvent, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(LH_ENCODER_A), leftEncoderEvent, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(LH_ENCODER_B), leftEncoderEvent, CHANGE);
+  
+  // text display tests
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0,0);
+  display.display(); // actually display all of the above
+
+  AFMS.begin();
+}
+
+void startAdv(void)
+{
+  // Advertising packet
+  Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
+  Bluefruit.Advertising.addTxPower();
+  
+  // Include the BLE UART (AKA 'NUS') 128-bit UUID
+  Bluefruit.Advertising.addService(bleuart);
+
+  // Secondary Scan Response packet (optional)
+  // Since there is no room for 'Name' in Advertising packet
+  Bluefruit.ScanResponse.addName();
+
+  /* Start Advertising
+   * - Enable auto advertising if disconnected
+   * - Interval:  fast mode = 20 ms, slow mode = 152.5 ms
+   * - Timeout for fast mode is 30 seconds
+   * - Start(timeout) with timeout = 0 will advertise forever (until connected)
+   * 
+   * For recommended advertising interval
+   * https://developer.apple.com/library/content/qa/qa1931/_index.html   
+   */
+  Bluefruit.Advertising.restartOnDisconnect(true);
+  Bluefruit.Advertising.setInterval(32, 244);    // in unit of 0.625 ms
+  Bluefruit.Advertising.setFastTimeout(30);      // number of seconds in fast mode
+  Bluefruit.Advertising.start(0);                // 0 = Don't stop advertising after n seconds  
+}
+
+void updatePosition() {
+  long right_ticks = right_count;
+  long left_ticks = left_count;
+  
+  float d_right = (right_ticks - prev_right_ticks) * ft_per_tick;
+  float d_left = (left_ticks - prev_left_ticks) * ft_per_tick;
+  float d_center = (d_right + d_left)/2;
+  float phi = (d_right - d_left)/L;
+
+  float x_dt = d_center*cos(theta);
+  float y_dt = d_center*sin(theta);
+  float theta_dt = phi;
+
+  x = x + x_dt;
+  y = y + y_dt;
+  float new_theta = theta + theta_dt;
+  theta = atan2(sin(new_theta), cos(new_theta));
+
+  prev_right_ticks = right_ticks;
+  prev_left_ticks = left_ticks;
+}
+
+int sign(float val) {
+ if (val < 0) return -1;
+ return 1;
+}
+
+void uniToDiff(float v, float w, float* vr, float* vl) {
+  // Speeds in radians per sec.
+  *vr = (2*v+w*L)/(2*R);
+  *vl = (2*v-w*L)/(2*R);
+}
+
+void diffToUni(float vel_r, float vel_l, float* v, float* w) {
+  *v = R/2*(vel_r+vel_l);
+  *w = R/L*(vel_r-vel_l);
+}
+
+void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
+  float vel_r = 0;
+  float vel_l = 0;
+  
+  if (abs(v) > 0) {    
+    // 1. Limit v to be some value between the combined motors output to be vel_max and vel_min.
+    //    Plug in vel_r = vel_max and vel_l = vel_max into diffToUni to get (R/2)*(2*vel_max) or R*vel_max
+    //    Plug in vel_r = vel_min and vel_l = vel_min into diffToUni to get (R/2)*(2*vel_min) or R*vel_min
+    float v_lim = max(min(abs(v), R*vel_max), R*vel_min);
+    if (v_lim != abs(v)) {
+      Serial.print("Clip v = ");
+      Serial.print(v);
+      Serial.print(" to ");
+      Serial.println(v_lim);
+    }
+
+    // 2. Limit w to be some value between the combined motors output to be within vel_max and vel_min
+    //    Plug in vel_r = vel_max and vel_l = vel_min into diffToUni to get R/L*(vel_max-vel_min).
+    //    The minimum is simply 0.
+    float w_lim = max(min(abs(w), (R/L)*(vel_max-vel_min)), 0);
+    if (w_lim != abs(w)) {
+      Serial.print("Clip w = ");
+      Serial.print(w);
+      Serial.print(" to ");
+      Serial.println(w_lim);
+    }
+    
+    // 3. With these clipped values, compute the right and left wheel velocities.
+    float vel_r_d = 0;
+    float vel_l_d = 0;
+    uniToDiff(v_lim, w_lim, &vel_r_d, &vel_l_d);
+    
+    // 4. Take the max and min for any shifting and adjust.
+    float vel_rl_max = max(vel_r_d, vel_l_d);
+    float vel_rl_min = min(vel_r_d, vel_l_d);
+
+    // 5. Shift vel_r and vel_l if they exceed max/min vel
+    if (vel_rl_max > vel_max) {
+        Serial.println("Additional Shift down");
+        vel_r = vel_r_d - (vel_rl_max-vel_max);
+        vel_l = vel_l_d - (vel_rl_max-vel_max);
+    } else if (vel_rl_min < vel_min) {
+        vel_r = vel_r_d + (vel_min-vel_rl_min);
+        vel_l = vel_l_d + (vel_min-vel_rl_min);
+        Serial.println("Additional Shift up");
+    } else {
+        vel_r = vel_r_d;
+        vel_l = vel_l_d;
+    }
+    
+    // 6. Fix signs (Always either both positive or negative)
+    float v_shift = 0;
+    float w_shift = 0;
+    diffToUni(vel_r, vel_l, &v_shift, &w_shift);
+    
+    v = sign(v)*v_shift;
+    w = sign(w)*w_shift;
+  } else {
+    // Robot is stationary, so we can either not rotate, or
+    // rotate with some minimum/maximum angular velocity
+    float w_min = R/L*(2*vel_min);
+    float w_max = R/L*(2*vel_max);
+    
+    if (abs(w) > w_min) {
+        w = sign(w)*max(min(abs(w), w_max), w_min);
+    } else {
+        w = 0;
+    }
+  }
+  
+  uniToDiff(v, w, &vel_r, &vel_l);
+
+  // Double check motor velocities are within safe range.
+  float vel_r_safe = max(min(abs(vel_r), vel_max), vel_min);
+  float vel_l_safe = max(min(abs(vel_l), vel_max), vel_min);
+
+  if (abs(vel_r) != vel_r_safe) {
+    Serial.print("vel_r is outside of safe: ");
+    Serial.println(vel_r);
+  }
+
+  if (abs(vel_l) != vel_l_safe) {
+    Serial.print("vel_l is outside of safe: ");
+    Serial.println(vel_l);
+  }
+
+  // Convert to motor speed.
+  float r_speed_calc = floor(((vel_r_safe / (2 * PI)) * motor_slope) + motor_intersect);
+  float l_speed_calc = floor(((vel_l_safe / (2 * PI)) * motor_slope) + motor_intersect);
+
+  long r_speed_safe = max(min(abs(r_speed_calc), 255), 50);
+  long l_speed_safe = max(min(abs(l_speed_calc), 255), 50);
+
+  if (r_speed_calc != r_speed_safe) {
+    Serial.print("r_speed is outside of safe: ");
+    Serial.println(r_speed_calc);
+  }
+
+  if (l_speed_calc != l_speed_safe) {
+    Serial.print("l_speed is outside of safe: ");
+    Serial.println(l_speed_calc);
+  }
+
+  *r_speed = sign(vel_r)*r_speed_safe;
+  *l_speed = sign(vel_l)*l_speed_safe;
+}
+
+void computeGoToGoal(float* v, float* w, float dt) {
+  float u_x = x_goal - x;
+  float u_y = y_goal - y;
+  float theta_goal = atan2(u_y, u_x);
+
+  float e_k = theta_goal-theta;
+  e_k = atan2(sin(e_k), cos(e_k));
+
+  float e_P = e_k;
+
+  float e_I = E_k + e_k*dt;
+
+  float e_D = 0;
+  if (dt != 0) {
+    e_D = (e_k - e_k_prev)/dt;
+  } 
+
+  *w = Kp*e_P + Ki * e_I + Kd * e_D;
+
+  E_k = e_I;
+  e_k_prev = e_k;
+
+  *v = velocity;
+}
+
+boolean atGoal() {
+  float u_x = x_goal-x;
+  float u_y = y_goal-y;
+  float dist = sqrt (pow(u_x, 2) + pow(u_y, 2));
+  if (dist < 0.05) {
+    return true;
+  }
+  return false;
+}
+
+void runGoal(float x_g, float y_g, boolean reset_position) { 
+
+    if (reset_position == true) {
+      Serial.println("resetting position");
+      x = 0;
+      y = 0;
+      theta = 0;  
+    }
+    
+    display.setCursor(0,0);
+    display.clearDisplay();
+    display.print("X = ");
+    display.println(x_g);
+    display.print("y = ");
+    display.println(y_g);
+    display.print("theta = ");
+    display.println(theta);
+    display.display();
+    delay(3000);
+
+    prev_right_ticks = 0;
+    prev_left_ticks = 0;
+  
+    right_count = 0;
+    left_count = 0;
+
+    E_k = 0;
+    e_k_prev = 0;
+    
+    x_goal = x_g;
+    y_goal = y_g;
+
+    t = millis();
+    dt = 0;
+    running = true;
+}
+
+void measureWheelSpeed(Adafruit_DCMotor* motor, volatile long* counter) {
+  // Spin left motor to get wheel encoder calibrated.
+  motor->setSpeed(128);
+  motor->run(FORWARD);
+  delay(1000);
+  motor->run(RELEASE);
+  delay(100);
+
+  // Spin and increment until we see some movement (measured in left_count > 0).
+  Serial.println();
+  Serial.print("[");
+  for (uint16_t speedIx = 5; speedIx <= 255; speedIx+=5) {
+    *counter = 0;
+    motor->setSpeed(speedIx);
+    motor->run(FORWARD);
+    t = millis();
+    delay(1000);
+    motor->run(RELEASE);
+    dt = millis()-t;
+
+    float computed_speed = *counter / ticks_per_rev / (dt/1000);
+    Serial.print(computed_speed, 4);
+    if (speedIx != 255) {
+      Serial.print(", ");
+    }
+  }
+  Serial.println("]");
+}
+
+void rotateOnce (Adafruit_DCMotor* motor, volatile long* counter) {
+  Serial.println("Start");
+  *counter = 0;
+  motor->setSpeed(255);
+  motor->run(FORWARD);
+  t = millis();
+  while (*counter < ticks_per_rev) {
+    delay(10);
+  }
+  dt = millis()-t;
+  float rpm = 1 / (dt/1000) * 60;
+  motor->run(RELEASE);
+  Serial.print("RPM: ");
+  Serial.println(rpm);
+}
+
+void loop() {
+  // put your main code here, to run repeatedly:
+  if(!digitalRead(BUTTON_A)) {
+    runGoal(4, 0, true);
+  }
+  if(!digitalRead(BUTTON_B)) {
+    runGoal(-4, 0, true);     
+  }
+  if(!digitalRead(BUTTON_C)) {
+    measureWheelSpeed(right_motor, &right_count);
+    measureWheelSpeed(left_motor, &left_count);
+    //rotateOnce(left_motor, &left_count);
+    //rotateOnce(right_motor, &right_count);
+  }
+
+  if (running == true) {
+    updatePosition();
+
+    if (!atGoal()) {
+      float v = 0;
+      float w = 0;
+      computeGoToGoal(&v, &w, dt);
+
+      Serial.print("w = ");
+      Serial.println(w);
+  
+      int r_speed = 0;
+      int l_speed = 0;
+      computeWheelVelocities(v, w, &r_speed, &l_speed);
+
+      Serial.print("; r_speed: ");
+      Serial.print(r_speed);
+      Serial.print("; l_speed: ");
+      Serial.println(l_speed);
+  
+      right_motor->setSpeed(abs(r_speed));
+      left_motor->setSpeed(abs(l_speed));
+  
+      if (r_speed >= 0) {
+        right_motor->run(FORWARD);
+      } else {
+        right_motor->run(BACKWARD);
+      }
+      
+      if (l_speed >= 0) {
+        left_motor->run(FORWARD);
+      } else {
+        left_motor->run(BACKWARD);
+      }
+  
+      delay(30);
+      dt = millis() - t;
+      t = millis();
+    } else {
+      right_motor->run(RELEASE);
+      left_motor->run(RELEASE);
+      running = false;
+      Serial.print("right_count: ");
+      Serial.println(right_count);
+      Serial.print("left_count: ");
+      Serial.println(left_count);
+    }
+  } else {
+      // Wait for new data to arrive
+      uint8_t len = readPacket(&bleuart, 500);
+      if (len != 0) {
+    
+        // Goal
+        if (packetbuffer[1] == 'G') {
+          short x, y, reset_position;
+          x = parseshort(packetbuffer+2);
+          y = parseshort(packetbuffer+4);
+          reset_position = parseshort(packetbuffer+6);
+          velocity = parsefloat(packetbuffer+8);
+          Serial.print("Goal\t");
+          Serial.print(x); Serial.print('\t');
+          Serial.print(y); Serial.print('\t');
+          Serial.print(velocity,4); Serial.print("\t");
+          runGoal(x, y, (reset_position == 1));
+        }
+
+        // Physics of robot.
+        if (packetbuffer[1] == 'P') {
+          R = parsefloat(packetbuffer+2);
+          L = parsefloat(packetbuffer+6);
+          
+          Serial.print("Physics\t");
+          Serial.print(R,4); Serial.print('\t');
+          Serial.print(L,4); Serial.println();   
+
+          display.setCursor(0,0);
+          display.clearDisplay();
+          display.print("R = ");
+          display.println(R, 5);
+          display.print("L = ");
+          display.println(L, 5);
+          display.display();
+          delay(3000);
+        }
+
+        // EID
+        if (packetbuffer[1] == 'E') {
+          Kp = parsefloat(packetbuffer+2);
+          Ki = parsefloat(packetbuffer+6);
+          Kd = parsefloat(packetbuffer+10);
+          Serial.print("EID\t");
+          Serial.print(Kp,4); Serial.print('\t');
+          Serial.print(Ki,4); Serial.print('\t');
+          Serial.print(Kd,4); Serial.println();
+          display.setCursor(0,0);
+          display.clearDisplay();
+          display.print("Kp = ");
+          display.println(Kp);
+          display.print("Ki = ");
+          display.println(Ki);
+          display.print("Kd = ");
+          display.println(Kd);
+          display.display();
+          delay(3000);
+        }
+      }
+  }
+
+  display.setCursor(0,0);
+  display.clearDisplay();
+  display.print("x: ");
+  display.println(x);
+  display.print("y: ");
+  display.println(y);
+  display.print("theta: ");
+  display.println(theta);    
+  display.display();
+}
+
+void leftEncoderEvent() {
+  static uint8_t encoder_value = 0;
+  static int8_t lookup_table[] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
+
+  encoder_value = encoder_value << 2;
+  encoder_value = encoder_value | (digitalRead(LH_ENCODER_A)<<1) | digitalRead(LH_ENCODER_B);
+  encoder_value = encoder_value & 0b1111;
+
+  left_count = left_count + lookup_table[encoder_value];
+}
+
+void rightEncoderEvent() {
+  static uint8_t encoder_value = 0;
+  static int8_t lookup_table[] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
+
+  encoder_value = encoder_value << 2;
+  encoder_value = encoder_value | (digitalRead(RH_ENCODER_A)<<1) | digitalRead(RH_ENCODER_B);
+  encoder_value = encoder_value & 0b1111;
+
+  right_count = right_count - lookup_table[encoder_value];
+}
