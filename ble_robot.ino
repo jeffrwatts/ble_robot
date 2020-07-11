@@ -3,16 +3,16 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <Adafruit_MotorShield.h>
+#include <Adafruit_MCP3008.h>
+#include <Adafruit_NeoPixel.h>
 #include <bluefruit.h>
-
-#define BUTTON_A  9
-#define BUTTON_B  6
-#define BUTTON_C  5
 
 Adafruit_MotorShield AFMS = Adafruit_MotorShield(); 
 Adafruit_DCMotor* right_motor = AFMS.getMotor(1);
 Adafruit_DCMotor* left_motor = AFMS.getMotor(2);
 Adafruit_SSD1306 display = Adafruit_SSD1306(128, 32, &Wire);
+Adafruit_MCP3008 adc;
+Adafruit_NeoPixel state_pixel(1, PIN_NEOPIXEL, NEO_GRB + NEO_KHZ800);
 
 // OTA DFU service
 BLEDfu bledfu;
@@ -33,6 +33,10 @@ extern uint8_t packetbuffer[];
 #define RH_ENCODER_B 12
 #define LH_ENCODER_A 11
 #define LH_ENCODER_B 10
+#define BUTTON_A  9
+#define BUTTON_B  6
+//#define BUTTON_C  5  DO NOT USE.
+#define MCP_3008_CS 5
 
 // robot state
 float x = 0;
@@ -53,8 +57,8 @@ float E_k = 0;
 float e_k_prev = 0;
 
 float Kp = 2.0;
-float Ki = 0.0;
-float Kd = 0.0;
+float Ki = 0.01;
+float Kd = 0.01;
 
 // robot characteristics
 float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
@@ -77,6 +81,12 @@ float y_goal = 0;
 
 float velocity = 0.3;
 
+float left_sensor = 0;
+float right_sensor = 0;
+float left_sensor_cm = 0;
+float right_sensor_cm = 0;
+uint16_t n_rolling_average = 2;
+
 boolean running = false;
 
 void setup() {
@@ -97,7 +107,7 @@ void setup() {
  
   pinMode(BUTTON_A, INPUT_PULLUP);
   pinMode(BUTTON_B, INPUT_PULLUP);
-  pinMode(BUTTON_C, INPUT_PULLUP);
+  //pinMode(BUTTON_C, INPUT_PULLUP);
 
   pinMode(RH_ENCODER_A, INPUT_PULLUP);
   pinMode(RH_ENCODER_B, INPUT_PULLUP);
@@ -129,6 +139,8 @@ void setup() {
   display.display(); // actually display all of the above
 
   AFMS.begin();
+  adc.begin(MCP_3008_CS);
+  state_pixel.begin();
 }
 
 void startAdv(void)
@@ -184,6 +196,26 @@ void updatePosition() {
 int sign(float val) {
  if (val < 0) return -1;
  return 1;
+}
+
+double approxRollingAverage (double avg, double new_sample) {
+    avg -= avg / n_rolling_average;
+    avg += new_sample / n_rolling_average;
+
+    return avg;
+}
+
+double convert_to_cm(double value) {
+  float cm = pow((value / 1023.0) * 5, -1.16) * 60.374;
+  return cm;
+}
+
+void updateSensorState() {
+  left_sensor = approxRollingAverage(left_sensor, adc.readADC(0));
+  right_sensor = approxRollingAverage(right_sensor, adc.readADC(1)); 
+
+  left_sensor_cm = convert_to_cm(left_sensor);
+  right_sensor_cm = convert_to_cm(right_sensor);
 }
 
 void uniToDiff(float v, float w, float* vr, float* vl) {
@@ -394,31 +426,15 @@ void measureWheelSpeed(Adafruit_DCMotor* motor, volatile long* counter) {
     t = millis();
     delay(1000);
     motor->run(RELEASE);
-    dt = millis()-t;
+    dt = (millis()-t)/1000.0;
 
-    float computed_speed = *counter / ticks_per_rev / (dt/1000);
+    float computed_speed = *counter / ticks_per_rev / dt;
     Serial.print(computed_speed, 4);
     if (speedIx != 255) {
       Serial.print(", ");
     }
   }
   Serial.println("]");
-}
-
-void rotateOnce (Adafruit_DCMotor* motor, volatile long* counter) {
-  Serial.println("Start");
-  *counter = 0;
-  motor->setSpeed(255);
-  motor->run(FORWARD);
-  t = millis();
-  while (*counter < ticks_per_rev) {
-    delay(10);
-  }
-  dt = millis()-t;
-  float rpm = 1 / (dt/1000) * 60;
-  motor->run(RELEASE);
-  Serial.print("RPM: ");
-  Serial.println(rpm);
 }
 
 void loop() {
@@ -429,23 +445,33 @@ void loop() {
   if(!digitalRead(BUTTON_B)) {
     runGoal(-4, 0, true);     
   }
-  if(!digitalRead(BUTTON_C)) {
-    measureWheelSpeed(right_motor, &right_count);
-    measureWheelSpeed(left_motor, &left_count);
-    //rotateOnce(left_motor, &left_count);
-    //rotateOnce(right_motor, &right_count);
-  }
+  //if(!digitalRead(BUTTON_C)) {
+  //  measureWheelSpeed(right_motor, &right_count);
+  //  measureWheelSpeed(left_motor, &left_count);
+  //}
 
   if (running == true) {
     updatePosition();
+    updateSensorState();
 
-    if (!atGoal()) {
+    if ((left_sensor_cm < 20) || (right_sensor_cm < 20)) {
+      // Obstacle detected.  Stop.
+      right_motor->run(RELEASE);
+      left_motor->run(RELEASE);
+      
+      Serial.print("left_sensor_cm: ");
+      Serial.print(left_sensor_cm);
+      Serial.print("; right_sensor_cm: ");
+      Serial.println(right_sensor_cm);
+      
+      state_pixel.setPixelColor(0, state_pixel.Color(255, 0, 0));
+    } else if (!atGoal()) {
       float v = 0;
       float w = 0;
       computeGoToGoal(&v, &w, dt);
 
       Serial.print("w = ");
-      Serial.println(w);
+      Serial.print(w);
   
       int r_speed = 0;
       int l_speed = 0;
@@ -472,16 +498,14 @@ void loop() {
       }
   
       delay(30);
-      dt = millis() - t;
+      dt = (millis() - t) / 1000.0; // in milliseconds.
       t = millis();
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 255));
     } else {
       right_motor->run(RELEASE);
       left_motor->run(RELEASE);
       running = false;
-      Serial.print("right_count: ");
-      Serial.println(right_count);
-      Serial.print("left_count: ");
-      Serial.println(left_count);
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 255, 0));
     }
   } else {
       // Wait for new data to arrive
@@ -542,8 +566,10 @@ void loop() {
           delay(3000);
         }
       }
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 255, 0));
   }
 
+  state_pixel.show();
   display.setCursor(0,0);
   display.clearDisplay();
   display.print("x: ");
