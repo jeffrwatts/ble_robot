@@ -6,6 +6,8 @@
 #include <Adafruit_MCP3008.h>
 #include <Adafruit_NeoPixel.h>
 #include <bluefruit.h>
+#include <BasicLinearAlgebra.h>
+using namespace BLA;
 
 Adafruit_MotorShield AFMS = Adafruit_MotorShield(); 
 Adafruit_DCMotor* right_motor = AFMS.getMotor(1);
@@ -80,12 +82,35 @@ float x_goal = 0;
 float y_goal = 0;
 
 float velocity = 0.3;
+uint16_t n_rolling_average = 2; 
 
-float left_sensor = 0;
-float right_sensor = 0;
-float left_sensor_cm = 0;
-float right_sensor_cm = 0;
-uint16_t n_rolling_average = 2;
+
+// Sensors
+// X: Wheel is at 2".  pi/8 at 2"".  pi/4 at 4.5".  Left/Right Axis 2.25"
+// Y: 2.25 inches
+const int num_sensors = 5;
+enum SensorPos {
+  LEFT_LAT,
+  LEFT_DIAG,
+  FRONT,
+  RIGHT_DIAG,
+  RIGHT_LAT
+};
+
+BLA::Matrix<num_sensors,3> sensorGeometry = {-0.37500,  0.17850, PI/4,
+                                             -0.00000,  0.17850, PI/8,
+                                              0.16667,  0.00000, 0,
+                                              0.00000, -0.17850, -PI/8,
+                                             -0.37500, -0.17850, -PI/4};
+
+BLA::Matrix<num_sensors> sensorValue = {0, 0, 0, 0, 0};
+BLA::Matrix<num_sensors> sensorDistance = {0, 0, 0, 0, 0};
+
+BLA::Matrix<num_sensors, 2> sensorWorldPos = {0, 0,
+                                              0, 0,
+                                              0, 0,
+                                              0, 0,
+                                              0, 0};
 
 boolean running = false;
 
@@ -193,11 +218,7 @@ void updatePosition() {
   prev_left_ticks = left_ticks;
 }
 
-int sign(float val) {
- if (val < 0) return -1;
- return 1;
-}
-
+// Sensor Readings ==================
 double approxRollingAverage (double avg, double new_sample) {
     avg -= avg / n_rolling_average;
     avg += new_sample / n_rolling_average;
@@ -205,17 +226,56 @@ double approxRollingAverage (double avg, double new_sample) {
     return avg;
 }
 
-double convert_to_cm(double value) {
+float convert_to_ft(float value) {
   float cm = pow((value / 1023.0) * 5, -1.16) * 60.374;
-  return cm;
+  if (cm > 150) {
+    cm = 150; // cap at 150... this is as far as the sensor should measure.
+  }
+  return cm / 2.54 / 12; // to inches, then feet.
 }
 
-void updateSensorState() {
-  left_sensor = approxRollingAverage(left_sensor, adc.readADC(0));
-  right_sensor = approxRollingAverage(right_sensor, adc.readADC(1)); 
+BLA::Matrix<3> rotate_translate(BLA::Matrix<3> p, float x_ref, float y_ref, float theta_ref) {
+  BLA::Matrix<3,3> R = {cos(theta_ref), -sin(theta_ref), x_ref,
+                        sin(theta_ref), cos(theta_ref), y_ref,
+                        0, 0, 1};
+  return R*p;
+}
 
-  left_sensor_cm = convert_to_cm(left_sensor);
-  right_sensor_cm = convert_to_cm(right_sensor);
+float avoidObstacleThreshold = 1.5;
+
+boolean updateSensorState() {
+  boolean avoidObstacle = false;
+  
+  for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
+    if (sensorIx == LEFT_LAT) {
+      sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(0));
+      sensorDistance(sensorIx) = convert_to_ft(sensorValue(sensorIx));
+    } else if (sensorIx == LEFT_DIAG) {
+      sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(1));
+      sensorDistance(sensorIx) = convert_to_ft(sensorValue(sensorIx));
+    } else {
+      sensorDistance(sensorIx) = 150 / 2.54 / 12;
+    }
+    
+    if (sensorDistance(sensorIx) < avoidObstacleThreshold) {
+      avoidObstacle = true;
+    }
+    
+    BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
+    float sensor_x = sensorGeometry(sensorIx, 0);
+    float sensor_y = sensorGeometry(sensorIx, 1);
+    float sensor_theta = sensorGeometry(sensorIx, 2);
+    BLA::Matrix<3> sensorRobotPos = rotate_translate(sensorPos, sensor_x, sensor_y, sensor_theta);
+    BLA::Matrix<3> worldPos = rotate_translate(sensorRobotPos, x, y, theta);
+    sensorWorldPos(sensorIx, 0) = worldPos(0);
+    sensorWorldPos(sensorIx, 1) = worldPos(1);
+  }
+  return avoidObstacle;
+}
+
+int sign(float val) {
+ if (val < 0) return -1;
+ return 1;
 }
 
 void uniToDiff(float v, float w, float* vr, float* vl) {
@@ -361,6 +421,39 @@ void computeGoToGoal(float* v, float* w, float dt) {
   *v = velocity;
 }
 
+void computeAvoidObstacle(float* v, float* w, float dt) {
+  BLA::Matrix<num_sensors> sensorGain = {1, 1, 0.5, 1, 1};
+  float u_x = 0;
+  float u_y = 0;
+
+  for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
+    u_x += (sensorWorldPos(sensorIx, 0) - x) * sensorGain(sensorIx);
+    u_y += (sensorWorldPos(sensorIx, 1) - y) * sensorGain(sensorIx);
+  }
+
+  float theta_goal = atan2(u_y, u_x);
+
+  float e_k = theta_goal-theta;
+  e_k = atan2(sin(e_k), cos(e_k));
+
+  float e_P = e_k;
+
+  float e_I = E_k + e_k*dt;
+
+  float e_D = 0;
+  if (dt != 0) {
+    e_D = (e_k - e_k_prev)/dt;
+  } 
+
+  *w = Kp*e_P + Ki * e_I + Kd * e_D;
+
+  E_k = e_I;
+  e_k_prev = e_k;
+
+  *v = velocity;
+}
+
+
 boolean atGoal() {
   float u_x = x_goal-x;
   float u_y = y_goal-y;
@@ -372,7 +465,6 @@ boolean atGoal() {
 }
 
 void runGoal(float x_g, float y_g, boolean reset_position) { 
-
     if (reset_position == true) {
       Serial.println("resetting position");
       x = 0;
@@ -440,10 +532,10 @@ void measureWheelSpeed(Adafruit_DCMotor* motor, volatile long* counter) {
 void loop() {
   // put your main code here, to run repeatedly:
   if(!digitalRead(BUTTON_A)) {
-    runGoal(4, 0, true);
+    runGoal(6, 0, true);
   }
   if(!digitalRead(BUTTON_B)) {
-    runGoal(-4, 0, true);     
+    runGoal(-6, 0, true);     
   }
   //if(!digitalRead(BUTTON_C)) {
   //  measureWheelSpeed(right_motor, &right_count);
@@ -452,36 +544,22 @@ void loop() {
 
   if (running == true) {
     updatePosition();
-    updateSensorState();
+    boolean avoidObstacle = updateSensorState();
 
-    if ((left_sensor_cm < 20) || (right_sensor_cm < 20)) {
-      // Obstacle detected.  Stop.
-      right_motor->run(RELEASE);
-      left_motor->run(RELEASE);
-      
-      Serial.print("left_sensor_cm: ");
-      Serial.print(left_sensor_cm);
-      Serial.print("; right_sensor_cm: ");
-      Serial.println(right_sensor_cm);
-      
-      state_pixel.setPixelColor(0, state_pixel.Color(255, 0, 0));
-    } else if (!atGoal()) {
+    if (!atGoal()) {
       float v = 0;
       float w = 0;
-      computeGoToGoal(&v, &w, dt);
-
-      Serial.print("w = ");
-      Serial.print(w);
-  
+      if (avoidObstacle == true) {
+        computeAvoidObstacle(&v, &w, dt);
+        state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0));
+      } else {
+        computeGoToGoal(&v, &w, dt);
+        state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5));
+      }
+      
       int r_speed = 0;
       int l_speed = 0;
       computeWheelVelocities(v, w, &r_speed, &l_speed);
-
-      Serial.print("; r_speed: ");
-      Serial.print(r_speed);
-      Serial.print("; l_speed: ");
-      Serial.println(l_speed);
-  
       right_motor->setSpeed(abs(r_speed));
       left_motor->setSpeed(abs(l_speed));
   
@@ -500,18 +578,16 @@ void loop() {
       delay(30);
       dt = (millis() - t) / 1000.0; // in milliseconds.
       t = millis();
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 255));
     } else {
       right_motor->run(RELEASE);
       left_motor->run(RELEASE);
       running = false;
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 255, 0));
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));
     }
   } else {
       // Wait for new data to arrive
       uint8_t len = readPacket(&bleuart, 500);
       if (len != 0) {
-    
         // Goal
         if (packetbuffer[1] == 'G') {
           short x, y, reset_position;
@@ -525,60 +601,19 @@ void loop() {
           Serial.print(velocity,4); Serial.print("\t");
           runGoal(x, y, (reset_position == 1));
         }
-
-        // Physics of robot.
-        if (packetbuffer[1] == 'P') {
-          R = parsefloat(packetbuffer+2);
-          L = parsefloat(packetbuffer+6);
-          
-          Serial.print("Physics\t");
-          Serial.print(R,4); Serial.print('\t');
-          Serial.print(L,4); Serial.println();   
-
-          display.setCursor(0,0);
-          display.clearDisplay();
-          display.print("R = ");
-          display.println(R, 5);
-          display.print("L = ");
-          display.println(L, 5);
-          display.display();
-          delay(3000);
-        }
-
-        // EID
-        if (packetbuffer[1] == 'E') {
-          Kp = parsefloat(packetbuffer+2);
-          Ki = parsefloat(packetbuffer+6);
-          Kd = parsefloat(packetbuffer+10);
-          Serial.print("EID\t");
-          Serial.print(Kp,4); Serial.print('\t');
-          Serial.print(Ki,4); Serial.print('\t');
-          Serial.print(Kd,4); Serial.println();
-          display.setCursor(0,0);
-          display.clearDisplay();
-          display.print("Kp = ");
-          display.println(Kp);
-          display.print("Ki = ");
-          display.println(Ki);
-          display.print("Kd = ");
-          display.println(Kd);
-          display.display();
-          delay(3000);
-        }
       }
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 255, 0));
-  }
-
-  state_pixel.show();
-  display.setCursor(0,0);
-  display.clearDisplay();
-  display.print("x: ");
-  display.println(x);
-  display.print("y: ");
-  display.println(y);
-  display.print("theta: ");
-  display.println(theta);    
-  display.display();
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));
+    }
+    state_pixel.show();
+    display.setCursor(0,0);
+    display.clearDisplay();
+    display.print("x: ");
+    display.println(x);
+    display.print("y: ");
+    display.println(y); 
+    display.print("theta: ");
+    display.println(theta);  
+    display.display();
 }
 
 void leftEncoderEvent() {
