@@ -82,12 +82,17 @@ float x_goal = 0;
 float y_goal = 0;
 
 float velocity = 0.3;
-uint16_t n_rolling_average = 2; 
+const uint16_t n_rolling_average = 2; 
 
 
 // Sensors
 // X: Wheel is at 2".  pi/8 at 2"".  pi/4 at 4.5".  Left/Right Axis 2.25"
 // Y: 2.25 inches
+boolean avoidObstacles = true;
+const float max_sensor_distance = 150 / 2.54 / 12; // measurement in feet.
+const float at_obstacle_distance = 46 / 2.54 / 12;  // threshold for when we should use blended.
+const float at_unsafe_distance = 45 / 2.54 / 12; // threshold for when we should use strict avoid obstacle.
+
 const int num_sensors = 5;
 enum SensorPos {
   LEFT_LAT,
@@ -241,10 +246,8 @@ BLA::Matrix<3> rotate_translate(BLA::Matrix<3> p, float x_ref, float y_ref, floa
   return R*p;
 }
 
-float avoidObstacleThreshold = 1.5;
-
-boolean updateSensorState() {
-  boolean avoidObstacle = false;
+float updateSensorState() {
+  float minSensorDistance = max_sensor_distance;
   
   for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
     if (sensorIx == LEFT_LAT) {
@@ -257,8 +260,8 @@ boolean updateSensorState() {
       sensorDistance(sensorIx) = 150 / 2.54 / 12;
     }
     
-    if (sensorDistance(sensorIx) < avoidObstacleThreshold) {
-      avoidObstacle = true;
+    if (sensorDistance(sensorIx) < minSensorDistance) {
+      minSensorDistance = sensorDistance(sensorIx);
     }
     
     BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
@@ -270,9 +273,10 @@ boolean updateSensorState() {
     sensorWorldPos(sensorIx, 0) = worldPos(0);
     sensorWorldPos(sensorIx, 1) = worldPos(1);
   }
-  return avoidObstacle;
+  return minSensorDistance;
 }
 
+// Robot Mechanics
 int sign(float val) {
  if (val < 0) return -1;
  return 1;
@@ -287,6 +291,29 @@ void uniToDiff(float v, float w, float* vr, float* vl) {
 void diffToUni(float vel_r, float vel_l, float* v, float* w) {
   *v = R/2*(vel_r+vel_l);
   *w = R/L*(vel_r-vel_l);
+}
+
+void computeVelocitiesFromVector(BLA::Matrix<2> vector, float* v, float* w, float dt) {
+  float theta_goal = atan2(vector(1), vector(0));
+
+  float e_k = theta_goal-theta;
+  e_k = atan2(sin(e_k), cos(e_k));
+
+  float e_P = e_k;
+
+  float e_I = E_k + e_k*dt;
+
+  float e_D = 0;
+  if (dt != 0) {
+    e_D = (e_k - e_k_prev)/dt;
+  } 
+
+  *w = Kp*e_P + Ki * e_I + Kd * e_D;
+
+  E_k = e_I;
+  e_k_prev = e_k;
+
+  *v = velocity;
 }
 
 void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
@@ -396,32 +423,12 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
   *l_speed = sign(vel_l)*l_speed_safe;
 }
 
-void computeGoToGoal(float* v, float* w, float dt) {
-  float u_x = x_goal - x;
-  float u_y = y_goal - y;
-  float theta_goal = atan2(u_y, u_x);
-
-  float e_k = theta_goal-theta;
-  e_k = atan2(sin(e_k), cos(e_k));
-
-  float e_P = e_k;
-
-  float e_I = E_k + e_k*dt;
-
-  float e_D = 0;
-  if (dt != 0) {
-    e_D = (e_k - e_k_prev)/dt;
-  } 
-
-  *w = Kp*e_P + Ki * e_I + Kd * e_D;
-
-  E_k = e_I;
-  e_k_prev = e_k;
-
-  *v = velocity;
+// Behavior Vectors
+BLA::Matrix<2> computeGoToGoal() {
+  return BLA::Matrix<2> {x_goal - x, y_goal - y};
 }
 
-void computeAvoidObstacle(float* v, float* w, float dt) {
+BLA::Matrix<2> computeAvoidObstacle() {
   BLA::Matrix<num_sensors> sensorGain = {1, 1, 0.5, 1, 1};
   float u_x = 0;
   float u_y = 0;
@@ -431,29 +438,19 @@ void computeAvoidObstacle(float* v, float* w, float dt) {
     u_y += (sensorWorldPos(sensorIx, 1) - y) * sensorGain(sensorIx);
   }
 
-  float theta_goal = atan2(u_y, u_x);
-
-  float e_k = theta_goal-theta;
-  e_k = atan2(sin(e_k), cos(e_k));
-
-  float e_P = e_k;
-
-  float e_I = E_k + e_k*dt;
-
-  float e_D = 0;
-  if (dt != 0) {
-    e_D = (e_k - e_k_prev)/dt;
-  } 
-
-  *w = Kp*e_P + Ki * e_I + Kd * e_D;
-
-  E_k = e_I;
-  e_k_prev = e_k;
-
-  *v = velocity;
+  return BLA::Matrix<2> {u_x, u_y };
 }
 
+BLA::Matrix<2> computeBlendedGTGAO () {
+  float alpha = 0.15;
+  
+  BLA::Matrix<2> u_gtg = computeGoToGoal();
+  BLA::Matrix<2> u_ao = computeAvoidObstacle();
 
+  return u_gtg*alpha + u_ao*(1-alpha);
+}
+
+// Gates
 boolean atGoal() {
   float u_x = x_goal-x;
   float u_y = y_goal-y;
@@ -464,6 +461,7 @@ boolean atGoal() {
   return false;
 }
 
+// Start Run.
 void runGoal(float x_g, float y_g, boolean reset_position) { 
     if (reset_position == true) {
       Serial.println("resetting position");
@@ -500,6 +498,139 @@ void runGoal(float x_g, float y_g, boolean reset_position) {
     running = true;
 }
 
+
+// Main Loop
+void loop() {
+  // put your main code here, to run repeatedly:
+  if(!digitalRead(BUTTON_A)) {
+    runGoal(6, 0, true);
+  }
+  if(!digitalRead(BUTTON_B)) {
+    runGoal(-6, 0, true);     
+  }
+  //if(!digitalRead(BUTTON_C)) {
+  //  measureWheelSpeed(right_motor, &right_count);
+  //  measureWheelSpeed(left_motor, &left_count);
+  //}
+
+  if (running == true) {
+    updatePosition();
+    float obstacleDistance = updateSensorState();
+
+    if (!atGoal()) {
+      // Not yet at goal.  Compute the desired vector of travel.
+      BLA::Matrix<2> vector;
+      
+      if ((avoidObstacles == true) && (obstacleDistance < at_unsafe_distance)) {
+        vector = computeAvoidObstacle();
+        state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0));   // RED
+      } else if ((avoidObstacles == true) && (obstacleDistance < at_obstacle_distance)) {
+        vector = computeBlendedGTGAO();
+        state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0));   // YELLOW
+      } else {
+        vector = computeGoToGoal();
+        state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5));   // BLUE
+      }
+
+      // Convert vector to linear and angular velocities using PID.
+      float v = 0;
+      float w = 0;
+      computeVelocitiesFromVector(vector, &v, &w, dt);
+
+      // Compute wheel velocities.
+      int r_speed = 0;
+      int l_speed = 0;
+      computeWheelVelocities(v, w, &r_speed, &l_speed);
+      right_motor->setSpeed(abs(r_speed));
+      left_motor->setSpeed(abs(l_speed));
+
+      // Run motors at desired speeds for 30 ms, then repeat.
+      if (r_speed >= 0) {
+        right_motor->run(FORWARD);
+      } else {
+        right_motor->run(BACKWARD);
+      }
+      
+      if (l_speed >= 0) {
+        left_motor->run(FORWARD);
+      } else {
+        left_motor->run(BACKWARD);
+      }
+  
+      delay(30);
+      dt = (millis() - t) / 1000.0; // in milliseconds.
+      t = millis();
+    } else {
+      // At goal.  Stop.
+      right_motor->run(RELEASE);
+      left_motor->run(RELEASE);
+      running = false;
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));   // GREEN
+    }
+  } else {
+      // Wait for new data to arrive
+      uint8_t len = readPacket(&bleuart, 500);
+      if (len != 0) {
+        // Goal
+        if (packetbuffer[1] == 'G') {
+          short x, y, reset_position, avoid_obstacles;
+          x = parseshort(packetbuffer+2);
+          y = parseshort(packetbuffer+4);
+          reset_position = parseshort(packetbuffer+6);
+          avoid_obstacles = parseshort(packetbuffer+8);
+          velocity = parsefloat(packetbuffer+10);
+          Serial.print("Goal\t");
+          Serial.print(x); Serial.print('\t');
+          Serial.print(y); Serial.print('\t');
+          Serial.print(reset_position); Serial.print('\t');
+          Serial.print(avoid_obstacles); Serial.print('\t');
+          Serial.print(velocity,4); Serial.print("\t");
+          runGoal(x, y, (reset_position == 1));
+          if (avoid_obstacles == 1) {
+            avoidObstacles = true;
+          } else {
+            avoidObstacles = false;
+          }
+        }
+      }
+      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));
+    }
+    state_pixel.show();
+    display.setCursor(0,0);
+    display.clearDisplay();
+    display.print("x: ");
+    display.println(x);
+    display.print("y: ");
+    display.println(y); 
+    display.print("theta: ");
+    display.println(theta);  
+    display.display();
+}
+
+// Interrupt Service Routines
+void leftEncoderEvent() {
+  static uint8_t encoder_value = 0;
+  static int8_t lookup_table[] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
+
+  encoder_value = encoder_value << 2;
+  encoder_value = encoder_value | (digitalRead(LH_ENCODER_A)<<1) | digitalRead(LH_ENCODER_B);
+  encoder_value = encoder_value & 0b1111;
+
+  left_count = left_count + lookup_table[encoder_value];
+}
+
+void rightEncoderEvent() {
+  static uint8_t encoder_value = 0;
+  static int8_t lookup_table[] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
+
+  encoder_value = encoder_value << 2;
+  encoder_value = encoder_value | (digitalRead(RH_ENCODER_A)<<1) | digitalRead(RH_ENCODER_B);
+  encoder_value = encoder_value & 0b1111;
+
+  right_count = right_count - lookup_table[encoder_value];
+}
+
+// Diagnostics
 void measureWheelSpeed(Adafruit_DCMotor* motor, volatile long* counter) {
   // Spin left motor to get wheel encoder calibrated.
   motor->setSpeed(128);
@@ -527,113 +658,4 @@ void measureWheelSpeed(Adafruit_DCMotor* motor, volatile long* counter) {
     }
   }
   Serial.println("]");
-}
-
-void loop() {
-  // put your main code here, to run repeatedly:
-  if(!digitalRead(BUTTON_A)) {
-    runGoal(6, 0, true);
-  }
-  if(!digitalRead(BUTTON_B)) {
-    runGoal(-6, 0, true);     
-  }
-  //if(!digitalRead(BUTTON_C)) {
-  //  measureWheelSpeed(right_motor, &right_count);
-  //  measureWheelSpeed(left_motor, &left_count);
-  //}
-
-  if (running == true) {
-    updatePosition();
-    boolean avoidObstacle = updateSensorState();
-
-    if (!atGoal()) {
-      float v = 0;
-      float w = 0;
-      if (avoidObstacle == true) {
-        computeAvoidObstacle(&v, &w, dt);
-        state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0));
-      } else {
-        computeGoToGoal(&v, &w, dt);
-        state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5));
-      }
-      
-      int r_speed = 0;
-      int l_speed = 0;
-      computeWheelVelocities(v, w, &r_speed, &l_speed);
-      right_motor->setSpeed(abs(r_speed));
-      left_motor->setSpeed(abs(l_speed));
-  
-      if (r_speed >= 0) {
-        right_motor->run(FORWARD);
-      } else {
-        right_motor->run(BACKWARD);
-      }
-      
-      if (l_speed >= 0) {
-        left_motor->run(FORWARD);
-      } else {
-        left_motor->run(BACKWARD);
-      }
-  
-      delay(30);
-      dt = (millis() - t) / 1000.0; // in milliseconds.
-      t = millis();
-    } else {
-      right_motor->run(RELEASE);
-      left_motor->run(RELEASE);
-      running = false;
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));
-    }
-  } else {
-      // Wait for new data to arrive
-      uint8_t len = readPacket(&bleuart, 500);
-      if (len != 0) {
-        // Goal
-        if (packetbuffer[1] == 'G') {
-          short x, y, reset_position;
-          x = parseshort(packetbuffer+2);
-          y = parseshort(packetbuffer+4);
-          reset_position = parseshort(packetbuffer+6);
-          velocity = parsefloat(packetbuffer+8);
-          Serial.print("Goal\t");
-          Serial.print(x); Serial.print('\t');
-          Serial.print(y); Serial.print('\t');
-          Serial.print(velocity,4); Serial.print("\t");
-          runGoal(x, y, (reset_position == 1));
-        }
-      }
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));
-    }
-    state_pixel.show();
-    display.setCursor(0,0);
-    display.clearDisplay();
-    display.print("x: ");
-    display.println(x);
-    display.print("y: ");
-    display.println(y); 
-    display.print("theta: ");
-    display.println(theta);  
-    display.display();
-}
-
-void leftEncoderEvent() {
-  static uint8_t encoder_value = 0;
-  static int8_t lookup_table[] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
-
-  encoder_value = encoder_value << 2;
-  encoder_value = encoder_value | (digitalRead(LH_ENCODER_A)<<1) | digitalRead(LH_ENCODER_B);
-  encoder_value = encoder_value & 0b1111;
-
-  left_count = left_count + lookup_table[encoder_value];
-}
-
-void rightEncoderEvent() {
-  static uint8_t encoder_value = 0;
-  static int8_t lookup_table[] = {0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
-
-  encoder_value = encoder_value << 2;
-  encoder_value = encoder_value | (digitalRead(RH_ENCODER_A)<<1) | digitalRead(RH_ENCODER_B);
-  encoder_value = encoder_value & 0b1111;
-
-  right_count = right_count - lookup_table[encoder_value];
 }

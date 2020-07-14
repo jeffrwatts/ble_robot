@@ -3,10 +3,7 @@
 #include <bluefruit.h>
 
 
-#define PACKET_GOAL_LEN                  (13)
-#define PACKET_PHYSICS_LEN               (11)
-#define PACKET_EID_LEN                   (15)
-
+#define PACKET_GOAL_LEN                  (15)
 
 //    READ_BUFSIZE            Size of the read buffer for incoming packets
 #define READ_BUFSIZE                    (20)
@@ -85,10 +82,6 @@ uint8_t readPacket(BLEUart *ble_uart, uint16_t timeout)
   while (timeout--) {
     if (replyidx >= READ_BUFSIZE) break;
     if ((packetbuffer[1] == 'G') && (replyidx == PACKET_GOAL_LEN))
-      break;
-    if ((packetbuffer[1] == 'P') && (replyidx == PACKET_PHYSICS_LEN))
-      break;
-    if ((packetbuffer[1] == 'E') && (replyidx == PACKET_EID_LEN))
       break;
 
     while (ble_uart->available()) {
