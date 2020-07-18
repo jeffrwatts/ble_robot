@@ -89,17 +89,17 @@ const uint16_t n_rolling_average = 2;
 // X: Wheel is at 2".  pi/8 at 2"".  pi/4 at 4.5".  Left/Right Axis 2.25"
 // Y: 2.25 inches
 boolean avoidObstacles = true;
-const float max_sensor_distance = 150 / 2.54 / 12; // measurement in feet.
-const float at_obstacle_distance = 46 / 2.54 / 12;  // threshold for when we should use blended.
-const float at_unsafe_distance = 45 / 2.54 / 12; // threshold for when we should use strict avoid obstacle.
+const float max_sensor_distance = 80 / 2.54 / 12; // measurement in feet.
+const float at_obstacle_distance = 26 / 2.54 / 12;  // threshold for when we should use blended.
+const float at_unsafe_distance = 25 / 2.54 / 12; // threshold for when we should use strict avoid obstacle.
 
 const int num_sensors = 5;
 enum SensorPos {
   LEFT_LAT,
   LEFT_DIAG,
   FRONT,
-  RIGHT_DIAG,
-  RIGHT_LAT
+  RIGHT_LAT,
+  RIGHT_DIAG
 };
 
 BLA::Matrix<num_sensors,3> sensorGeometry = {-0.37500,  0.17850, PI/4,
@@ -231,12 +231,21 @@ double approxRollingAverage (double avg, double new_sample) {
     return avg;
 }
 
-float convert_to_ft(float value) {
+float convert_to_ft_20150 (float value) {
   float cm = pow((value / 1023.0) * 5, -1.16) * 60.374;
   if (cm > 150) {
     cm = 150; // cap at 150... this is as far as the sensor should measure.
   }
   return cm / 2.54 / 12; // to inches, then feet.
+}
+
+float convert_to_ft_1080 (float value) {
+  float cm = pow((value / 1023.0) * 5, -1.2045) * 27.728;
+
+  if (cm > 80) {
+    cm = 80;    // cap at 80... this is as far as the sensor should measure.  TODO CHANGE
+  }
+  return cm / 2.54 / 12;
 }
 
 BLA::Matrix<3> rotate_translate(BLA::Matrix<3> p, float x_ref, float y_ref, float theta_ref) {
@@ -250,20 +259,28 @@ float updateSensorState() {
   float minSensorDistance = max_sensor_distance;
   
   for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
+    sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(sensorIx));
+    sensorDistance(sensorIx) = convert_to_ft_1080(sensorValue(sensorIx));
     if (sensorIx == LEFT_LAT) {
-      sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(0));
-      sensorDistance(sensorIx) = convert_to_ft(sensorValue(sensorIx));
+      Serial.print(" LEFT_LAT: ");
     } else if (sensorIx == LEFT_DIAG) {
-      sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(1));
-      sensorDistance(sensorIx) = convert_to_ft(sensorValue(sensorIx));
-    } else {
-      sensorDistance(sensorIx) = 150 / 2.54 / 12;
+      Serial.print(" LEFT_DIAG: ");
+    } else if (sensorIx == FRONT) {
+      Serial.print(" FRONT: ");
+    } else if (sensorIx == RIGHT_DIAG) {
+      Serial.print(" RIGHT_DIAG: ");
+    } else if (sensorIx == RIGHT_LAT) {
+       Serial.print(" RIGHT_LAT: ");
     }
+    Serial.print(" ");
+    Serial.print(sensorValue(sensorIx));
+    Serial.print(" ");
+    Serial.print(sensorDistance(sensorIx));
+    Serial.print(" | ");
     
     if (sensorDistance(sensorIx) < minSensorDistance) {
       minSensorDistance = sensorDistance(sensorIx);
     }
-    
     BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
     float sensor_x = sensorGeometry(sensorIx, 0);
     float sensor_y = sensorGeometry(sensorIx, 1);
@@ -273,6 +290,7 @@ float updateSensorState() {
     sensorWorldPos(sensorIx, 0) = worldPos(0);
     sensorWorldPos(sensorIx, 1) = worldPos(1);
   }
+  Serial.println();
   return minSensorDistance;
 }
 
@@ -568,6 +586,7 @@ void loop() {
       state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));   // GREEN
     }
   } else {
+      updateSensorState();
       // Wait for new data to arrive
       uint8_t len = readPacket(&bleuart, 500);
       if (len != 0) {
