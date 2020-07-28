@@ -58,9 +58,9 @@ volatile long left_count = 0;
 float E_k = 0;
 float e_k_prev = 0;
 
-float Kp = 2.0;
-float Ki = 0.01;
-float Kd = 0.01;
+float Kp = 1.5;
+float Ki = 0.0;
+float Kd = 0.0;
 
 // robot characteristics
 float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
@@ -82,31 +82,23 @@ float x_goal = 0;
 float y_goal = 0;
 
 float velocity = 0.3;
-const uint16_t n_rolling_average = 2; 
+const uint16_t sensor_readings = 3;
+const uint16_t sensor_reading_delay = 10;
+const uint16_t sensor_readings_rolling_average = 3; 
 
 
 // Sensors
-// X: Wheel is at 2".  pi/8 at 2"".  pi/4 at 4.5".  Left/Right Axis 2.25"
+// X: Wheel is at 2".  pi/4 at 3.5".  pi/2 at 5.25".  Left/Right Axis 2.25"
 // Y: 2.25 inches
 boolean avoidObstacles = true;
-const float max_sensor_distance = 80 / 2.54 / 12; // measurement in feet.
-const float at_obstacle_distance = 26 / 2.54 / 12;  // threshold for when we should use blended.
-const float at_unsafe_distance = 25 / 2.54 / 12; // threshold for when we should use strict avoid obstacle.
 
 const int num_sensors = 5;
-enum SensorPos {
-  LEFT_LAT,
-  LEFT_DIAG,
-  FRONT,
-  RIGHT_LAT,
-  RIGHT_DIAG
-};
 
-BLA::Matrix<num_sensors,3> sensorGeometry = {-0.37500,  0.17850, PI/4,
-                                             -0.00000,  0.17850, PI/8,
+BLA::Matrix<num_sensors,3> sensorGeometry = {-0.27083,  0.17850, PI/2,
+                                             -0.12500,  0.17850, PI/4,
                                               0.16667,  0.00000, 0,
-                                              0.00000, -0.17850, -PI/8,
-                                             -0.37500, -0.17850, -PI/4};
+                                             -0.12500, -0.17850, -PI/4,
+                                             -0.27083, -0.17850, -PI/2};
 
 BLA::Matrix<num_sensors> sensorValue = {0, 0, 0, 0, 0};
 BLA::Matrix<num_sensors> sensorDistance = {0, 0, 0, 0, 0};
@@ -225,18 +217,10 @@ void updatePosition() {
 
 // Sensor Readings ==================
 double approxRollingAverage (double avg, double new_sample) {
-    avg -= avg / n_rolling_average;
-    avg += new_sample / n_rolling_average;
+    avg -= avg / sensor_readings_rolling_average;
+    avg += new_sample / sensor_readings_rolling_average;
 
     return avg;
-}
-
-float convert_to_ft_20150 (float value) {
-  float cm = pow((value / 1023.0) * 5, -1.16) * 60.374;
-  if (cm > 150) {
-    cm = 150; // cap at 150... this is as far as the sensor should measure.
-  }
-  return cm / 2.54 / 12; // to inches, then feet.
 }
 
 float convert_to_ft_1080 (float value) {
@@ -255,43 +239,22 @@ BLA::Matrix<3> rotate_translate(BLA::Matrix<3> p, float x_ref, float y_ref, floa
   return R*p;
 }
 
-float updateSensorState() {
-  float minSensorDistance = max_sensor_distance;
-  
-  for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
-    sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(sensorIx));
-    sensorDistance(sensorIx) = convert_to_ft_1080(sensorValue(sensorIx));
-    if (sensorIx == LEFT_LAT) {
-      Serial.print(" LEFT_LAT: ");
-    } else if (sensorIx == LEFT_DIAG) {
-      Serial.print(" LEFT_DIAG: ");
-    } else if (sensorIx == FRONT) {
-      Serial.print(" FRONT: ");
-    } else if (sensorIx == RIGHT_DIAG) {
-      Serial.print(" RIGHT_DIAG: ");
-    } else if (sensorIx == RIGHT_LAT) {
-       Serial.print(" RIGHT_LAT: ");
+void updateSensorState() {
+  for (int readingIx = 0; readingIx < sensor_readings; readingIx++) {
+    for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
+      sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(sensorIx));
+      sensorDistance(sensorIx) = convert_to_ft_1080(sensorValue(sensorIx));
+      BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
+      float sensor_x = sensorGeometry(sensorIx, 0);
+      float sensor_y = sensorGeometry(sensorIx, 1);
+      float sensor_theta = sensorGeometry(sensorIx, 2);
+      BLA::Matrix<3> sensorRobotPos = rotate_translate(sensorPos, sensor_x, sensor_y, sensor_theta);
+      BLA::Matrix<3> worldPos = rotate_translate(sensorRobotPos, x, y, theta);
+      sensorWorldPos(sensorIx, 0) = worldPos(0);
+      sensorWorldPos(sensorIx, 1) = worldPos(1);
     }
-    Serial.print(" ");
-    Serial.print(sensorValue(sensorIx));
-    Serial.print(" ");
-    Serial.print(sensorDistance(sensorIx));
-    Serial.print(" | ");
-    
-    if (sensorDistance(sensorIx) < minSensorDistance) {
-      minSensorDistance = sensorDistance(sensorIx);
-    }
-    BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
-    float sensor_x = sensorGeometry(sensorIx, 0);
-    float sensor_y = sensorGeometry(sensorIx, 1);
-    float sensor_theta = sensorGeometry(sensorIx, 2);
-    BLA::Matrix<3> sensorRobotPos = rotate_translate(sensorPos, sensor_x, sensor_y, sensor_theta);
-    BLA::Matrix<3> worldPos = rotate_translate(sensorRobotPos, x, y, theta);
-    sensorWorldPos(sensorIx, 0) = worldPos(0);
-    sensorWorldPos(sensorIx, 1) = worldPos(1);
+    delay(sensor_reading_delay);
   }
-  Serial.println();
-  return minSensorDistance;
 }
 
 // Robot Mechanics
@@ -372,7 +335,10 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
 
     // 5. Shift vel_r and vel_l if they exceed max/min vel
     if (vel_rl_max > vel_max) {
-        Serial.println("Additional Shift down");
+        Serial.print("Additional Shift down: vel_rl_max= ");
+        Serial.print(vel_rl_max);
+        Serial.print(" | vel_max= ");
+        Serial.println(vel_max);
         vel_r = vel_r_d - (vel_rl_max-vel_max);
         vel_l = vel_l_d - (vel_rl_max-vel_max);
     } else if (vel_rl_min < vel_min) {
@@ -468,6 +434,86 @@ BLA::Matrix<2> computeBlendedGTGAO () {
   return u_gtg*alpha + u_ao*(1-alpha);
 }
 
+float d_fw = 0.5;
+
+enum FollowWallDirection {
+  FOLLOW_WALL_LEFT,
+  FOLLOW_WALL_RIGHT
+};
+
+float norm(BLA::Matrix<2> matrix) {
+  return sqrt(pow(matrix(0), 2) + pow(matrix(1), 2));
+}
+
+BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection);
+BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
+  
+  int sortedDistances[3];
+  if (fwDirection == FOLLOW_WALL_LEFT) {
+    sortedDistances[0] = 0;
+    sortedDistances[1] = 1;
+    sortedDistances[2] = 2;
+  } else {
+    sortedDistances[0] = 4;
+    sortedDistances[1] = 3;
+    sortedDistances[2] = 2;
+  }
+
+  boolean sorted = false;
+  while (!sorted) {
+    sorted = true;
+    for (int sensorIx = 0; sensorIx < 2; sensorIx++) {
+      if (sensorDistance(sortedDistances[sensorIx]) > sensorDistance(sortedDistances[sensorIx+1])) {
+        int swap = sortedDistances[sensorIx];
+        sortedDistances[sensorIx] = sortedDistances[sensorIx+1];
+        sortedDistances[sensorIx+1] = swap;
+        sorted = false;
+      }
+    }    
+  }
+  //Serial << sortedDistances[0] << " " << sortedDistances[1] << " " << sortedDistances[2] << "\n";
+
+  int p1Ix, p2Ix;
+  if (fwDirection == FOLLOW_WALL_LEFT) {
+    if(sortedDistances[0] > sortedDistances[1]) {
+        p1Ix = sortedDistances[1];
+        p2Ix = sortedDistances[0];
+    }
+    else {
+        p1Ix = sortedDistances[0];
+        p2Ix = sortedDistances[1];
+    }
+  } else {
+    if(sortedDistances[0] < sortedDistances[1]) {
+        p1Ix = sortedDistances[1];
+        p2Ix = sortedDistances[0];
+    }
+    else {
+        p1Ix = sortedDistances[0];
+        p2Ix = sortedDistances[1];
+    }
+  }  
+
+  BLA::Matrix<2> p1 = { sensorWorldPos(p1Ix, 0), sensorWorldPos(p1Ix, 1) };
+  BLA::Matrix<2> p2 = { sensorWorldPos(p2Ix, 0), sensorWorldPos(p2Ix, 1) };
+
+  BLA::Matrix<2> u_fw_t = p2-p1;
+
+  // 2. Compute u_a, u_p, and u_fw_tp to compute u_fw_p
+  
+  BLA::Matrix<2> u_fw_tp = u_fw_t/norm(u_fw_t);
+  BLA::Matrix<2> u_a = p1;
+  BLA::Matrix<2> u_p = { x, y };
+
+  BLA::Matrix<2> u_fw_p = (u_a-u_p)-(u_fw_tp*(~(u_a-u_p)*u_fw_tp)) ;
+
+  BLA::Matrix<2> u_fw_pp = u_fw_p/norm(u_fw_p);
+  
+  BLA::Matrix<2> u_fw = (u_fw_tp*d_fw)+(u_fw_p-u_fw_pp*d_fw);
+    
+  return u_fw;
+}
+
 // Gates
 boolean atGoal() {
   float u_x = x_goal-x;
@@ -521,10 +567,12 @@ void runGoal(float x_g, float y_g, boolean reset_position) {
 void loop() {
   // put your main code here, to run repeatedly:
   if(!digitalRead(BUTTON_A)) {
-    runGoal(6, 0, true);
+    runGoal(100, 100, true);
   }
   if(!digitalRead(BUTTON_B)) {
-    runGoal(-6, 0, true);     
+      right_motor->run(RELEASE);
+      left_motor->run(RELEASE);
+      running = false;   
   }
   //if(!digitalRead(BUTTON_C)) {
   //  measureWheelSpeed(right_motor, &right_count);
@@ -533,22 +581,11 @@ void loop() {
 
   if (running == true) {
     updatePosition();
-    float obstacleDistance = updateSensorState();
+    updateSensorState();
 
     if (!atGoal()) {
       // Not yet at goal.  Compute the desired vector of travel.
-      BLA::Matrix<2> vector;
-      
-      if ((avoidObstacles == true) && (obstacleDistance < at_unsafe_distance)) {
-        vector = computeAvoidObstacle();
-        state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0));   // RED
-      } else if ((avoidObstacles == true) && (obstacleDistance < at_obstacle_distance)) {
-        vector = computeBlendedGTGAO();
-        state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0));   // YELLOW
-      } else {
-        vector = computeGoToGoal();
-        state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5));   // BLUE
-      }
+      BLA::Matrix<2> vector = computeFollowWall(FOLLOW_WALL_LEFT);
 
       // Convert vector to linear and angular velocities using PID.
       float v = 0;
@@ -575,7 +612,7 @@ void loop() {
         left_motor->run(BACKWARD);
       }
   
-      delay(30);
+      //delay(15);  updateSensorState provides the delay by taking multiple readings at fixed intervals.
       dt = (millis() - t) / 1000.0; // in milliseconds.
       t = millis();
     } else {
