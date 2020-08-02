@@ -41,11 +41,33 @@ extern uint8_t packetbuffer[];
 #define MCP_3008_CS 5
 
 // robot state
+enum RobotState {
+  GO_TO_GOAL,
+  FOLLOW_WALL,
+  AVOID_OBSTACLE,
+  STOPPED
+};
+
+enum FollowWallDirection {
+  FOLLOW_WALL_LEFT,
+  FOLLOW_WALL_RIGHT
+};
+
+RobotState robot_state = STOPPED;
+
 float x = 0;
 float y = 0;
 float theta = 0;
 float t = 0;
 float dt = 0;
+
+float at_goal_distance = 5 / 2.54 / 12;
+float at_unsafe_distance = 5 / 2.54 / 12;
+float at_obstacle_distance = 15 / 2.54 / 12;
+
+float fw_distance = 40 / 2.54 / 12;
+float fw_progress_point = 100;
+FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
 long prev_right_ticks = 0;
 long prev_left_ticks = 0;
@@ -58,9 +80,9 @@ volatile long left_count = 0;
 float E_k = 0;
 float e_k_prev = 0;
 
-float Kp = 1.5;
-float Ki = 0.0;
-float Kd = 0.0;
+float Kp = 2;
+float Ki = 0.01;
+float Kd = 0.01;
 
 // robot characteristics
 float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
@@ -82,15 +104,11 @@ float x_goal = 0;
 float y_goal = 0;
 
 float velocity = 0.3;
-const uint16_t sensor_readings = 3;
-const uint16_t sensor_reading_delay = 10;
-const uint16_t sensor_readings_rolling_average = 3; 
-
 
 // Sensors
 // X: Wheel is at 2".  pi/4 at 3.5".  pi/2 at 5.25".  Left/Right Axis 2.25"
 // Y: 2.25 inches
-boolean avoidObstacles = true;
+
 
 const int num_sensors = 5;
 
@@ -109,7 +127,9 @@ BLA::Matrix<num_sensors, 2> sensorWorldPos = {0, 0,
                                               0, 0,
                                               0, 0};
 
-boolean running = false;
+const uint16_t sensor_readings = 3;
+const uint16_t sensor_reading_delay = 10;
+const uint16_t sensor_readings_rolling_average = 3; 
 
 void setup() {
   Serial.begin(9600);
@@ -191,6 +211,48 @@ void startAdv(void)
   Bluefruit.Advertising.setInterval(32, 244);    // in unit of 0.625 ms
   Bluefruit.Advertising.setFastTimeout(30);      // number of seconds in fast mode
   Bluefruit.Advertising.start(0);                // 0 = Don't stop advertising after n seconds  
+}
+
+// Start Run.
+void runGoal(float x_g, float y_g, boolean reset_position) { 
+    if (reset_position == true) {
+      Serial.println("resetting position");
+      x = 0;
+      y = 0;
+      theta = 0;  
+    }
+
+    robot_state = GO_TO_GOAL;
+    
+    fw_distance = 0.5;
+    fw_progress_point = 100;
+    fw_direction = FOLLOW_WALL_LEFT;   
+    
+    prev_right_ticks = 0;
+    prev_left_ticks = 0;
+  
+    right_count = 0;
+    left_count = 0;
+
+    E_k = 0;
+    e_k_prev = 0;
+    
+    x_goal = x_g;
+    y_goal = y_g;
+    
+    display.setCursor(0,0);
+    display.clearDisplay();
+    display.print("X = ");
+    display.println(x_g);
+    display.print("y = ");
+    display.println(y_g);
+    display.print("theta = ");
+    display.println(theta);
+    display.display();
+    delay(3000);
+    
+    t = millis();
+    dt = 0;
 }
 
 void updatePosition() {
@@ -306,23 +368,23 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
     //    Plug in vel_r = vel_max and vel_l = vel_max into diffToUni to get (R/2)*(2*vel_max) or R*vel_max
     //    Plug in vel_r = vel_min and vel_l = vel_min into diffToUni to get (R/2)*(2*vel_min) or R*vel_min
     float v_lim = max(min(abs(v), R*vel_max), R*vel_min);
-    if (v_lim != abs(v)) {
-      Serial.print("Clip v = ");
-      Serial.print(v);
-      Serial.print(" to ");
-      Serial.println(v_lim);
-    }
+    //if (v_lim != abs(v)) {
+    //  Serial.print("Clip v = ");
+    //  Serial.print(v);
+    //  Serial.print(" to ");
+    //  Serial.println(v_lim);
+    //}
 
     // 2. Limit w to be some value between the combined motors output to be within vel_max and vel_min
     //    Plug in vel_r = vel_max and vel_l = vel_min into diffToUni to get R/L*(vel_max-vel_min).
     //    The minimum is simply 0.
     float w_lim = max(min(abs(w), (R/L)*(vel_max-vel_min)), 0);
-    if (w_lim != abs(w)) {
-      Serial.print("Clip w = ");
-      Serial.print(w);
-      Serial.print(" to ");
-      Serial.println(w_lim);
-    }
+    //if (w_lim != abs(w)) {
+    //  Serial.print("Clip w = ");
+    //  Serial.print(w);
+    //  Serial.print(" to ");
+    //  Serial.println(w_lim);
+    //}
     
     // 3. With these clipped values, compute the right and left wheel velocities.
     float vel_r_d = 0;
@@ -335,16 +397,16 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
 
     // 5. Shift vel_r and vel_l if they exceed max/min vel
     if (vel_rl_max > vel_max) {
-        Serial.print("Additional Shift down: vel_rl_max= ");
-        Serial.print(vel_rl_max);
-        Serial.print(" | vel_max= ");
-        Serial.println(vel_max);
+        //Serial.print("Additional Shift down: vel_rl_max= ");
+        //Serial.print(vel_rl_max);
+        //Serial.print(" | vel_max= ");
+        //Serial.println(vel_max);
         vel_r = vel_r_d - (vel_rl_max-vel_max);
         vel_l = vel_l_d - (vel_rl_max-vel_max);
     } else if (vel_rl_min < vel_min) {
         vel_r = vel_r_d + (vel_min-vel_rl_min);
         vel_l = vel_l_d + (vel_min-vel_rl_min);
-        Serial.println("Additional Shift up");
+        //Serial.println("Additional Shift up");
     } else {
         vel_r = vel_r_d;
         vel_l = vel_l_d;
@@ -376,15 +438,15 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
   float vel_r_safe = max(min(abs(vel_r), vel_max), vel_min);
   float vel_l_safe = max(min(abs(vel_l), vel_max), vel_min);
 
-  if (abs(vel_r) != vel_r_safe) {
-    Serial.print("vel_r is outside of safe: ");
-    Serial.println(vel_r);
-  }
+  //if (abs(vel_r) != vel_r_safe) {
+  //  Serial.print("vel_r is outside of safe: ");
+  //  Serial.println(vel_r);
+  //}
 
-  if (abs(vel_l) != vel_l_safe) {
-    Serial.print("vel_l is outside of safe: ");
-    Serial.println(vel_l);
-  }
+  //if (abs(vel_l) != vel_l_safe) {
+  //  Serial.print("vel_l is outside of safe: ");
+  //  Serial.println(vel_l);
+  //}
 
   // Convert to motor speed.
   float r_speed_calc = floor(((vel_r_safe / (2 * PI)) * motor_slope) + motor_intersect);
@@ -393,21 +455,21 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
   long r_speed_safe = max(min(abs(r_speed_calc), 255), 50);
   long l_speed_safe = max(min(abs(l_speed_calc), 255), 50);
 
-  if (r_speed_calc != r_speed_safe) {
-    Serial.print("r_speed is outside of safe: ");
-    Serial.println(r_speed_calc);
-  }
+  //if (r_speed_calc != r_speed_safe) {
+  //  Serial.print("r_speed is outside of safe: ");
+  //  Serial.println(r_speed_calc);
+  //}
 
-  if (l_speed_calc != l_speed_safe) {
-    Serial.print("l_speed is outside of safe: ");
-    Serial.println(l_speed_calc);
-  }
+  //if (l_speed_calc != l_speed_safe) {
+  //  Serial.print("l_speed is outside of safe: ");
+  //  Serial.println(l_speed_calc);
+  //}
 
   *r_speed = sign(vel_r)*r_speed_safe;
   *l_speed = sign(vel_l)*l_speed_safe;
 }
 
-// Behavior Vectors
+// Behaviors
 BLA::Matrix<2> computeGoToGoal() {
   return BLA::Matrix<2> {x_goal - x, y_goal - y};
 }
@@ -425,29 +487,12 @@ BLA::Matrix<2> computeAvoidObstacle() {
   return BLA::Matrix<2> {u_x, u_y };
 }
 
-BLA::Matrix<2> computeBlendedGTGAO () {
-  float alpha = 0.15;
-  
-  BLA::Matrix<2> u_gtg = computeGoToGoal();
-  BLA::Matrix<2> u_ao = computeAvoidObstacle();
-
-  return u_gtg*alpha + u_ao*(1-alpha);
-}
-
-float d_fw = 0.5;
-
-enum FollowWallDirection {
-  FOLLOW_WALL_LEFT,
-  FOLLOW_WALL_RIGHT
-};
-
 float norm(BLA::Matrix<2> matrix) {
   return sqrt(pow(matrix(0), 2) + pow(matrix(1), 2));
 }
 
-BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection);
-BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
-  
+void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2Ix);
+void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2Ix) {
   int sortedDistances[3];
   if (fwDirection == FOLLOW_WALL_LEFT) {
     sortedDistances[0] = 0;
@@ -471,29 +516,58 @@ BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
       }
     }    
   }
-  //Serial << sortedDistances[0] << " " << sortedDistances[1] << " " << sortedDistances[2] << "\n";
 
-  int p1Ix, p2Ix;
   if (fwDirection == FOLLOW_WALL_LEFT) {
     if(sortedDistances[0] > sortedDistances[1]) {
-        p1Ix = sortedDistances[1];
-        p2Ix = sortedDistances[0];
+        *p1Ix = sortedDistances[1];
+        *p2Ix = sortedDistances[0];
     }
     else {
-        p1Ix = sortedDistances[0];
-        p2Ix = sortedDistances[1];
+        *p1Ix = sortedDistances[0];
+        *p2Ix = sortedDistances[1];
     }
   } else {
     if(sortedDistances[0] < sortedDistances[1]) {
-        p1Ix = sortedDistances[1];
-        p2Ix = sortedDistances[0];
+        *p1Ix = sortedDistances[1];
+        *p2Ix = sortedDistances[0];
     }
     else {
-        p1Ix = sortedDistances[0];
-        p2Ix = sortedDistances[1];
+        *p1Ix = sortedDistances[0];
+        *p2Ix = sortedDistances[1];
     }
   }  
+}
 
+boolean isSlidingMode (FollowWallDirection fwDirection, BLA::Matrix<2> u_gtg, BLA::Matrix<2> u_ao);
+boolean isSlidingMode (FollowWallDirection fwDirection, BLA::Matrix<2> u_gtg, BLA::Matrix<2> u_ao) {
+  boolean sliding = false;
+  int p1Ix, p2Ix;
+  selectFollowWallPoints(fwDirection, &p1Ix, &p2Ix);
+
+  BLA::Matrix<2> p1 = { sensorWorldPos(p1Ix, 0), sensorWorldPos(p1Ix, 1) };
+  BLA::Matrix<2> p2 = { sensorWorldPos(p2Ix, 0), sensorWorldPos(p2Ix, 1) };
+
+  BLA::Matrix<2> u_fw_t = p2-p1;
+  float theta_fw = atan2(u_fw_t(1), u_fw_t(0));
+
+  BLA::Matrix<2> u_fw = { x + cos(theta_fw), y+sin(theta_fw) };
+
+  BLA::Matrix<2,2> u_combined = { u_gtg(0), u_ao(0), u_gtg(1), u_ao(1) };
+
+  BLA::Matrix<2> sigma = ~u_combined*u_fw;
+
+  if (sigma(0) > 0 && sigma(1) > 0) {
+    sliding = true;
+  }
+
+  return sliding;
+}
+
+BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection);
+BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
+  int p1Ix, p2Ix;
+  selectFollowWallPoints(fwDirection, &p1Ix, &p2Ix);
+  
   BLA::Matrix<2> p1 = { sensorWorldPos(p1Ix, 0), sensorWorldPos(p1Ix, 1) };
   BLA::Matrix<2> p2 = { sensorWorldPos(p2Ix, 0), sensorWorldPos(p2Ix, 1) };
 
@@ -509,84 +583,119 @@ BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
 
   BLA::Matrix<2> u_fw_pp = u_fw_p/norm(u_fw_p);
   
-  BLA::Matrix<2> u_fw = (u_fw_tp*d_fw)+(u_fw_p-u_fw_pp*d_fw);
+  BLA::Matrix<2> u_fw = (u_fw_tp*fw_distance)+(u_fw_p-u_fw_pp*fw_distance);
     
   return u_fw;
 }
 
 // Gates
-boolean atGoal() {
-  float u_x = x_goal-x;
-  float u_y = y_goal-y;
-  float dist = sqrt (pow(u_x, 2) + pow(u_y, 2));
-  if (dist < 0.05) {
-    return true;
-  }
-  return false;
+boolean isAtGoal() {
+  BLA::Matrix<2> toGoal { x - x_goal, y - y_goal };
+  return norm(toGoal) < at_goal_distance;
 }
 
-// Start Run.
-void runGoal(float x_g, float y_g, boolean reset_position) { 
-    if (reset_position == true) {
-      Serial.println("resetting position");
-      x = 0;
-      y = 0;
-      theta = 0;  
+boolean isAny(float dist) {
+  boolean is_any = false;
+    for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
+    if (sensorDistance(sensorIx) < dist) {
+      is_any = true;
     }
-    
-    display.setCursor(0,0);
-    display.clearDisplay();
-    display.print("X = ");
-    display.println(x_g);
-    display.print("y = ");
-    display.println(y_g);
-    display.print("theta = ");
-    display.println(theta);
-    display.display();
-    delay(3000);
-
-    prev_right_ticks = 0;
-    prev_left_ticks = 0;
-  
-    right_count = 0;
-    left_count = 0;
-
-    E_k = 0;
-    e_k_prev = 0;
-    
-    x_goal = x_g;
-    y_goal = y_g;
-
-    t = millis();
-    dt = 0;
-    running = true;
+  }
+  return is_any;
 }
 
+boolean isAtObstacle() {
+  return isAny(at_obstacle_distance);
+}
+
+boolean isAtUnsafe() {
+  return isAny(at_unsafe_distance);
+}
+
+void setProgressPoint() {
+  BLA::Matrix<2> toGoal = { x - x_goal, y - y_goal };
+  fw_progress_point = min(norm(toGoal), fw_progress_point);
+}
+
+boolean hasMadeProgress() {
+  float epsilon = 1 / 2.54 / 12;
+  BLA::Matrix<2> toGoal = { x - x_goal, y - y_goal };
+  return norm(toGoal) < (fw_progress_point - epsilon);
+}
 
 // Main Loop
 void loop() {
   // put your main code here, to run repeatedly:
   if(!digitalRead(BUTTON_A)) {
-    runGoal(100, 100, true);
+    runGoal(10, 0, true);
   }
   if(!digitalRead(BUTTON_B)) {
-      right_motor->run(RELEASE);
-      left_motor->run(RELEASE);
-      running = false;   
+    runGoal(-6, 0, true);
   }
-  //if(!digitalRead(BUTTON_C)) {
-  //  measureWheelSpeed(right_motor, &right_count);
-  //  measureWheelSpeed(left_motor, &left_count);
-  //}
 
-  if (running == true) {
+  if (robot_state != STOPPED) {
     updatePosition();
     updateSensorState();
 
-    if (!atGoal()) {
-      // Not yet at goal.  Compute the desired vector of travel.
-      BLA::Matrix<2> vector = computeFollowWall(FOLLOW_WALL_LEFT);
+    if (!isAtGoal()) {
+      boolean atObstacle = isAtObstacle();
+      boolean atUnsafe = isAtUnsafe();
 
+      if (atObstacle && !atUnsafe && robot_state != FOLLOW_WALL) {
+        BLA::Matrix<2> u_gtg = computeGoToGoal();
+        BLA::Matrix<2> u_ao = computeAvoidObstacle();
+
+        if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
+          fw_direction = FOLLOW_WALL_LEFT;
+        } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
+          fw_direction = FOLLOW_WALL_RIGHT;
+        } else {
+          Serial.print("NO WALL TO FOLLOW");
+        }
+        setProgressPoint();
+        robot_state = FOLLOW_WALL;
+      }
+
+      if (atUnsafe && robot_state != FOLLOW_WALL) {
+        robot_state = AVOID_OBSTACLE;
+      }
+
+      if (robot_state == FOLLOW_WALL) {
+        if (hasMadeProgress() && !atUnsafe && !atObstacle) {
+          robot_state = GO_TO_GOAL;
+        }
+      }
+      
+      BLA::Matrix<2> vector;
+      switch (robot_state) {
+        case GO_TO_GOAL: {
+          vector = computeGoToGoal(); 
+          state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0)); // GREEN
+          Serial.println("GO_TO_GOAL");
+          break;
+        }
+        case FOLLOW_WALL: {
+          vector = computeFollowWall(fw_direction); 
+          if (fw_direction == FOLLOW_WALL_LEFT) {
+            state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0)); // YELLOW
+            Serial.println("FOLLOW_WALL_LEFT");
+          } else {
+            state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5)); // BLUE
+            Serial.println("FOLLOW_WALL_RIGHT");
+          }
+          break;
+        }
+        case AVOID_OBSTACLE: {
+          vector = computeAvoidObstacle(); 
+          state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0)); // RED
+          Serial.println("AVOID_OBSTACLE");
+          break;
+        }
+        default: {
+          Serial.println("WHAT THE HELL");
+        }
+      }
+      
       // Convert vector to linear and angular velocities using PID.
       float v = 0;
       float w = 0;
@@ -616,11 +725,10 @@ void loop() {
       dt = (millis() - t) / 1000.0; // in milliseconds.
       t = millis();
     } else {
-      // At goal.  Stop.
+      robot_state = STOPPED;
       right_motor->run(RELEASE);
       left_motor->run(RELEASE);
-      running = false;
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));   // GREEN
+      state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 5)); // PURPLE
     }
   } else {
       updateSensorState();
@@ -642,14 +750,9 @@ void loop() {
           Serial.print(avoid_obstacles); Serial.print('\t');
           Serial.print(velocity,4); Serial.print("\t");
           runGoal(x, y, (reset_position == 1));
-          if (avoid_obstacles == 1) {
-            avoidObstacles = true;
-          } else {
-            avoidObstacles = false;
-          }
         }
       }
-      state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0));
+      state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 5)); // PURPLE
     }
     state_pixel.show();
     display.setCursor(0,0);
