@@ -62,10 +62,10 @@ float t = 0;
 float dt = 0;
 
 float at_goal_distance = 5 / 2.54 / 12;
-float at_unsafe_distance = 5 / 2.54 / 12;
+float at_unsafe_distance = 10 / 2.54 / 12;
 float at_obstacle_distance = 15 / 2.54 / 12;
 
-float fw_distance = 40 / 2.54 / 12;
+float fw_distance = 25 / 2.54 / 12;
 float fw_progress_point = 100;
 FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
@@ -80,9 +80,9 @@ volatile long left_count = 0;
 float E_k = 0;
 float e_k_prev = 0;
 
-float Kp = 2;
-float Ki = 0.01;
-float Kd = 0.01;
+float Kp = 1;
+float Ki = 0;
+float Kd = 0;
 
 // robot characteristics
 float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
@@ -224,7 +224,6 @@ void runGoal(float x_g, float y_g, boolean reset_position) {
 
     robot_state = GO_TO_GOAL;
     
-    fw_distance = 0.5;
     fw_progress_point = 100;
     fw_direction = FOLLOW_WALL_LEFT;   
     
@@ -504,10 +503,11 @@ void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2I
     sortedDistances[2] = 2;
   }
 
+  int sensors = 3;
   boolean sorted = false;
   while (!sorted) {
     sorted = true;
-    for (int sensorIx = 0; sensorIx < 2; sensorIx++) {
+    for (int sensorIx = 0; sensorIx < sensors-1; sensorIx++) {
       if (sensorDistance(sortedDistances[sensorIx]) > sensorDistance(sortedDistances[sensorIx+1])) {
         int swap = sortedDistances[sensorIx];
         sortedDistances[sensorIx] = sortedDistances[sensorIx+1];
@@ -630,7 +630,10 @@ void loop() {
     runGoal(10, 0, true);
   }
   if(!digitalRead(BUTTON_B)) {
-    runGoal(-6, 0, true);
+      robot_state = STOPPED;
+      right_motor->run(RELEASE);
+      left_motor->run(RELEASE);
+      state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 5)); // PURPLE
   }
 
   if (robot_state != STOPPED) {
