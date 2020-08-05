@@ -106,17 +106,17 @@ float y_goal = 0;
 float velocity = 0.3;
 
 // Sensors
-// X: Wheel is at 2".  pi/4 at 3.5".  pi/2 at 5.25".  Left/Right Axis 2.25"
+// X: Wheel is at 2".  pi/4 at 2".  pi/2 at 4.5".  Left/Right Axis 2.25"
 // Y: 2.25 inches
 
 
 const int num_sensors = 5;
 
-BLA::Matrix<num_sensors,3> sensorGeometry = {-0.27083,  0.17850, PI/2,
-                                             -0.12500,  0.17850, PI/4,
+BLA::Matrix<num_sensors,3> sensorGeometry = {-0.20833,  0.17850, PI/2,
+                                             -0.00000,  0.17850, PI/4,
                                               0.16667,  0.00000, 0,
-                                             -0.12500, -0.17850, -PI/4,
-                                             -0.27083, -0.17850, -PI/2};
+                                             -0.00000, -0.17850, -PI/4,
+                                             -0.20833, -0.17850, -PI/2};
 
 BLA::Matrix<num_sensors> sensorValue = {0, 0, 0, 0, 0};
 BLA::Matrix<num_sensors> sensorDistance = {0, 0, 0, 0, 0};
