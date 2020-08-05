@@ -112,11 +112,11 @@ float velocity = 0.3;
 
 const int num_sensors = 5;
 
-BLA::Matrix<num_sensors,3> sensorGeometry = {-0.20833,  0.17850, PI/2,
+BLA::Matrix<num_sensors,3> sensorGeometry = {-0.29167,  0.17850, PI/2,
                                              -0.00000,  0.17850, PI/4,
                                               0.16667,  0.00000, 0,
                                              -0.00000, -0.17850, -PI/4,
-                                             -0.20833, -0.17850, -PI/2};
+                                             -0.29167, -0.17850, -PI/2};
 
 BLA::Matrix<num_sensors> sensorValue = {0, 0, 0, 0, 0};
 BLA::Matrix<num_sensors> sensorDistance = {0, 0, 0, 0, 0};
