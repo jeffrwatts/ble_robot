@@ -63,9 +63,9 @@ float dt = 0;
 
 float at_goal_distance = 5 / 2.54 / 12;
 float at_unsafe_distance = 10 / 2.54 / 12;
-float at_obstacle_distance = 15 / 2.54 / 12;
+float at_obstacle_distance = 20 / 2.54 / 12;
 
-float fw_distance = 25 / 2.54 / 12;
+float fw_distance = 28 / 2.54 / 12;
 float fw_progress_point = 100;
 FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
@@ -80,9 +80,6 @@ volatile long left_count = 0;
 float E_k = 0;
 float e_k_prev = 0;
 
-float Kp = 1;
-float Ki = 0;
-float Kd = 0;
 
 // robot characteristics
 float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
@@ -102,8 +99,6 @@ float vel_min = motor_min_rps * 2 * PI;
 // Goal
 float x_goal = 0;
 float y_goal = 0;
-
-float velocity = 0.3;
 
 // Sensors
 // X: Wheel is at 2".  pi/4 at 2".  pi/2 at 4.5".  Left/Right Axis 2.25"
@@ -285,7 +280,7 @@ double approxRollingAverage (double avg, double new_sample) {
 }
 
 float convert_to_ft_1080 (float value) {
-  float cm = pow((value / 1023.0) * 5, -1.2045) * 27.728;
+  float cm = pow((value / 1023.0) * 3.3, -1.2045) * 27.728;
 
   if (cm > 80) {
     cm = 80;    // cap at 80... this is as far as the sensor should measure.  TODO CHANGE
@@ -335,7 +330,9 @@ void diffToUni(float vel_r, float vel_l, float* v, float* w) {
   *w = R/L*(vel_r-vel_l);
 }
 
-void computeVelocitiesFromVector(BLA::Matrix<2> vector, float* v, float* w, float dt) {
+void computeVelocitiesFromVector(BLA::Matrix<2> vector, float Kp, float* w, float dt) {
+  float Ki = 0;
+  float Kd = 0;
   float theta_goal = atan2(vector(1), vector(0));
 
   float e_k = theta_goal-theta;
@@ -354,8 +351,6 @@ void computeVelocitiesFromVector(BLA::Matrix<2> vector, float* v, float* w, floa
 
   E_k = e_I;
   e_k_prev = e_k;
-
-  *v = velocity;
 }
 
 void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
@@ -668,16 +663,22 @@ void loop() {
           robot_state = GO_TO_GOAL;
         }
       }
-      
+
+      float Kp = 0;
+      float v = 0.0;
       BLA::Matrix<2> vector;
       switch (robot_state) {
         case GO_TO_GOAL: {
+          Kp = 2;
+          v = 0.3;
           vector = computeGoToGoal(); 
           state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0)); // GREEN
           Serial.println("GO_TO_GOAL");
           break;
         }
         case FOLLOW_WALL: {
+          Kp = 1;
+          v = 0.25;
           vector = computeFollowWall(fw_direction); 
           if (fw_direction == FOLLOW_WALL_LEFT) {
             state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0)); // YELLOW
@@ -689,6 +690,8 @@ void loop() {
           break;
         }
         case AVOID_OBSTACLE: {
+          Kp = 3;
+          v = 0.15;
           vector = computeAvoidObstacle(); 
           state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0)); // RED
           Serial.println("AVOID_OBSTACLE");
@@ -700,9 +703,8 @@ void loop() {
       }
       
       // Convert vector to linear and angular velocities using PID.
-      float v = 0;
       float w = 0;
-      computeVelocitiesFromVector(vector, &v, &w, dt);
+      computeVelocitiesFromVector(vector, Kp, &w, dt);
 
       // Compute wheel velocities.
       int r_speed = 0;
@@ -745,7 +747,7 @@ void loop() {
           y = parseshort(packetbuffer+4);
           reset_position = parseshort(packetbuffer+6);
           avoid_obstacles = parseshort(packetbuffer+8);
-          velocity = parsefloat(packetbuffer+10);
+          float velocity = parsefloat(packetbuffer+10);
           Serial.print("Goal\t");
           Serial.print(x); Serial.print('\t');
           Serial.print(y); Serial.print('\t');
