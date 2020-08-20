@@ -61,12 +61,12 @@ float theta = 0;
 float t = 0;
 float dt = 0;
 
-float at_goal_distance = 5 / 2.54 / 12;
-float at_unsafe_distance = 10 / 2.54 / 12;
-float at_obstacle_distance = 20 / 2.54 / 12;
+float at_goal_distance = 5;
+float at_unsafe_distance = 10;
+float at_obstacle_distance = 18;
 
-float fw_distance = 28 / 2.54 / 12;
-float fw_progress_point = 100;
+float fw_distance = 23;
+float fw_progress_point = 1000;
 FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
 long prev_right_ticks = 0;
@@ -82,10 +82,10 @@ float e_k_prev = 0;
 
 
 // robot characteristics
-float R = 0.10991; // diameter 67 mm.  R in feet 0.10991
-float L = 0.47917; // 5 7/8" = 0.47917 feet.
+float R = 3.35; // diameter 68.5 mm.  R in feet 0.10991
+float L = 14.923; // in cm.  5 7/8" = 0.47917 feet.
 float ticks_per_rev = 3575.0855;
-float ft_per_tick = 2*PI*R/ticks_per_rev;
+float cm_per_tick = 2*PI*R/ticks_per_rev;
 
 // Measured from measureWheelSpeed
 float motor_max_rps = 0.6703;    // right motors at 255.
@@ -101,17 +101,13 @@ float x_goal = 0;
 float y_goal = 0;
 
 // Sensors
-// X: Wheel is at 2".  pi/4 at 2".  pi/2 at 4.5".  Left/Right Axis 2.25"
-// Y: 2.25 inches
-
-
 const int num_sensors = 5;
 
-BLA::Matrix<num_sensors,3> sensorGeometry = {-0.29167,  0.17850, PI/2,
-                                             -0.00000,  0.17850, PI/4,
-                                              0.16667,  0.00000, 0,
-                                             -0.00000, -0.17850, -PI/4,
-                                             -0.29167, -0.17850, -PI/2};
+BLA::Matrix<num_sensors,3> sensorGeometry = {-8.8900,  7.46125, PI/2,       // x = 5.5" - 2" (wheel) * 2.54 in cm | y = (5 7/8" / 2) * 2.54 in cm.
+                                             -0.0000,  7.14375, PI/4,       // x = 2" - 2" (wheel) * 2.54 in cm | y = ((5 7/8" / 2) - 1/8) * 2.54 in cm.
+                                              5.3975,  0.00000, 0,          // x= (2" + 1/8) * 2.54 in cm | y = 0
+                                             -0.0000, -7.14375, -PI/4,
+                                             -8.8900, -7.46125, -PI/2};
 
 BLA::Matrix<num_sensors> sensorValue = {0, 0, 0, 0, 0};
 BLA::Matrix<num_sensors> sensorDistance = {0, 0, 0, 0, 0};
@@ -219,7 +215,7 @@ void runGoal(float x_g, float y_g, boolean reset_position) {
 
     robot_state = GO_TO_GOAL;
     
-    fw_progress_point = 100;
+    fw_progress_point = 1000;
     fw_direction = FOLLOW_WALL_LEFT;   
     
     prev_right_ticks = 0;
@@ -231,8 +227,8 @@ void runGoal(float x_g, float y_g, boolean reset_position) {
     E_k = 0;
     e_k_prev = 0;
     
-    x_goal = x_g;
-    y_goal = y_g;
+    x_goal = x_g * 12 * 2.54; // cm
+    y_goal = y_g * 12 * 2.54; // cm
     
     display.setCursor(0,0);
     display.clearDisplay();
@@ -253,8 +249,8 @@ void updatePosition() {
   long right_ticks = right_count;
   long left_ticks = left_count;
   
-  float d_right = (right_ticks - prev_right_ticks) * ft_per_tick;
-  float d_left = (left_ticks - prev_left_ticks) * ft_per_tick;
+  float d_right = (right_ticks - prev_right_ticks) * cm_per_tick;
+  float d_left = (left_ticks - prev_left_ticks) * cm_per_tick;
   float d_center = (d_right + d_left)/2;
   float phi = (d_right - d_left)/L;
 
@@ -279,13 +275,13 @@ double approxRollingAverage (double avg, double new_sample) {
     return avg;
 }
 
-float convert_to_ft_1080 (float value) {
+float convert_to_cm_1080 (float value) {
   float cm = pow((value / 1023.0) * 3.3, -1.2045) * 27.728;
 
   if (cm > 80) {
     cm = 80;    // cap at 80... this is as far as the sensor should measure.  TODO CHANGE
   }
-  return cm / 2.54 / 12;
+  return cm;
 }
 
 BLA::Matrix<3> rotate_translate(BLA::Matrix<3> p, float x_ref, float y_ref, float theta_ref) {
@@ -299,7 +295,11 @@ void updateSensorState() {
   for (int readingIx = 0; readingIx < sensor_readings; readingIx++) {
     for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
       sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(sensorIx));
-      sensorDistance(sensorIx) = convert_to_ft_1080(sensorValue(sensorIx));
+      sensorDistance(sensorIx) = convert_to_cm_1080(sensorValue(sensorIx));
+      if (sensorIx == 4) {
+        sensorDistance(4) = 80;
+      }
+      Serial << "sensor("<<sensorIx<<"): " << sensorDistance(sensorIx) << " | ";
       BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
       float sensor_x = sensorGeometry(sensorIx, 0);
       float sensor_y = sensorGeometry(sensorIx, 1);
@@ -309,6 +309,7 @@ void updateSensorState() {
       sensorWorldPos(sensorIx, 0) = worldPos(0);
       sensorWorldPos(sensorIx, 1) = worldPos(1);
     }
+    Serial.println();
     delay(sensor_reading_delay);
   }
 }
@@ -486,7 +487,8 @@ float norm(BLA::Matrix<2> matrix) {
 }
 
 void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2Ix);
-void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2Ix) {
+void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2Ix) { 
+  int centerSensitivity = 20; 
   int sortedDistances[3];
   if (fwDirection == FOLLOW_WALL_LEFT) {
     sortedDistances[0] = 0;
@@ -498,6 +500,11 @@ void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2I
     sortedDistances[2] = 2;
   }
 
+  float tempDistance = sensorDistance(2);
+  if (sensorDistance(2) > centerSensitivity) {
+    sensorDistance(2) = 80;
+  }
+ 
   int sensors = 3;
   boolean sorted = false;
   while (!sorted) {
@@ -512,6 +519,7 @@ void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2I
     }    
   }
 
+  // P2 must be "in front" of P1 on the robot.
   if (fwDirection == FOLLOW_WALL_LEFT) {
     if(sortedDistances[0] > sortedDistances[1]) {
         *p1Ix = sortedDistances[1];
@@ -531,6 +539,7 @@ void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2I
         *p2Ix = sortedDistances[1];
     }
   }  
+  sensorDistance(2) = tempDistance;
 }
 
 boolean isSlidingMode (FollowWallDirection fwDirection, BLA::Matrix<2> u_gtg, BLA::Matrix<2> u_ao);
@@ -541,6 +550,7 @@ boolean isSlidingMode (FollowWallDirection fwDirection, BLA::Matrix<2> u_gtg, BL
 
   BLA::Matrix<2> p1 = { sensorWorldPos(p1Ix, 0), sensorWorldPos(p1Ix, 1) };
   BLA::Matrix<2> p2 = { sensorWorldPos(p2Ix, 0), sensorWorldPos(p2Ix, 1) };
+
 
   BLA::Matrix<2> u_fw_t = p2-p1;
   float theta_fw = atan2(u_fw_t(1), u_fw_t(0));
@@ -565,19 +575,22 @@ BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
   
   BLA::Matrix<2> p1 = { sensorWorldPos(p1Ix, 0), sensorWorldPos(p1Ix, 1) };
   BLA::Matrix<2> p2 = { sensorWorldPos(p2Ix, 0), sensorWorldPos(p2Ix, 1) };
-
-  BLA::Matrix<2> u_fw_t = p2-p1;
-
-  // 2. Compute u_a, u_p, and u_fw_tp to compute u_fw_p
   
+  // 1. Compute u_fw_t: follow wall tangental, and normalize u_fw_tp.
+  BLA::Matrix<2> u_fw_t = p2-p1;
   BLA::Matrix<2> u_fw_tp = u_fw_t/norm(u_fw_t);
+
+  // 2. Pick a point on the follow wall vector (for ease, just choose p1, but could also pick p2).
+  //    Pick a point on the robot in the world.
+  //    Compute a vector that points from the robot to the closest point on the wall.
+  //    This is u_fw_p or follow wall perpendicular, and normalize u_fw_pp
   BLA::Matrix<2> u_a = p1;
   BLA::Matrix<2> u_p = { x, y };
 
   BLA::Matrix<2> u_fw_p = (u_a-u_p)-(u_fw_tp*(~(u_a-u_p)*u_fw_tp)) ;
-
   BLA::Matrix<2> u_fw_pp = u_fw_p/norm(u_fw_p);
-  
+
+  // 3. Find a vector that goes in the opposite direction and multiple by the follow wall distance. 
   BLA::Matrix<2> u_fw = (u_fw_tp*fw_distance)+(u_fw_p-u_fw_pp*fw_distance);
     
   return u_fw;
@@ -613,7 +626,7 @@ void setProgressPoint() {
 }
 
 boolean hasMadeProgress() {
-  float epsilon = 1 / 2.54 / 12;
+  float epsilon = 2;
   BLA::Matrix<2> toGoal = { x - x_goal, y - y_goal };
   return norm(toGoal) < (fw_progress_point - epsilon);
 }
@@ -670,35 +683,35 @@ void loop() {
       switch (robot_state) {
         case GO_TO_GOAL: {
           Kp = 2;
-          v = 0.3;
+          v = 10.0;
           vector = computeGoToGoal(); 
           state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0)); // GREEN
-          Serial.println("GO_TO_GOAL");
+          //Serial.println("GO_TO_GOAL");
           break;
         }
         case FOLLOW_WALL: {
-          Kp = 1;
-          v = 0.25;
+          Kp = 1.2;
+          v = 10.0;
           vector = computeFollowWall(fw_direction); 
           if (fw_direction == FOLLOW_WALL_LEFT) {
             state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0)); // YELLOW
-            Serial.println("FOLLOW_WALL_LEFT");
+            //Serial.println("FOLLOW_WALL_LEFT");
           } else {
             state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5)); // BLUE
-            Serial.println("FOLLOW_WALL_RIGHT");
+            //Serial.println("FOLLOW_WALL_RIGHT");
           }
           break;
         }
         case AVOID_OBSTACLE: {
           Kp = 3;
-          v = 0.15;
+          v = 5.0;
           vector = computeAvoidObstacle(); 
           state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0)); // RED
-          Serial.println("AVOID_OBSTACLE");
+          //Serial.println("AVOID_OBSTACLE");
           break;
         }
         default: {
-          Serial.println("WHAT THE HELL");
+          //Serial.println("WHAT THE HELL");
         }
       }
       
@@ -763,9 +776,9 @@ void loop() {
     display.setCursor(0,0);
     display.clearDisplay();
     display.print("x: ");
-    display.println(x);
+    display.println(x/12/2.54);
     display.print("y: ");
-    display.println(y); 
+    display.println(y/12/2.54); 
     display.print("theta: ");
     display.println(theta);  
     display.display();
