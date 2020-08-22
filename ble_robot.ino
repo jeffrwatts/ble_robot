@@ -299,7 +299,7 @@ void updateSensorState() {
       if (sensorIx == 4) {
         sensorDistance(4) = 80;
       }
-      Serial << "sensor("<<sensorIx<<"): " << sensorDistance(sensorIx) << " | ";
+      //Serial << "sensor("<<sensorIx<<"): " << sensorDistance(sensorIx) << " | ";
       BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
       float sensor_x = sensorGeometry(sensorIx, 0);
       float sensor_y = sensorGeometry(sensorIx, 1);
@@ -309,7 +309,7 @@ void updateSensorState() {
       sensorWorldPos(sensorIx, 0) = worldPos(0);
       sensorWorldPos(sensorIx, 1) = worldPos(1);
     }
-    Serial.println();
+    //Serial.println();
     delay(sensor_reading_delay);
   }
 }
@@ -557,11 +557,10 @@ boolean isSlidingMode (FollowWallDirection fwDirection, BLA::Matrix<2> u_gtg, BL
 
   BLA::Matrix<2> u_fw = { x + cos(theta_fw), y+sin(theta_fw) };
 
-  BLA::Matrix<2,2> u_combined = { u_gtg(0), u_ao(0), u_gtg(1), u_ao(1) };
+  float sigma1 = (u_ao(0)*u_fw(1) - u_ao(1)*u_fw(0))/(u_ao(0)*u_gtg(1) - u_ao(1)*u_gtg(0));
+  float sigma2 = (u_fw(0)*u_gtg(1) - u_fw(1)*u_gtg(0))/(u_ao(0)*u_gtg(1) - u_ao(1)*u_gtg(0));
 
-  BLA::Matrix<2> sigma = ~u_combined*u_fw;
-
-  if (sigma(0) > 0 && sigma(1) > 0) {
+  if (sigma1 > 0 && sigma2 > 0) {
     sliding = true;
   }
 
@@ -749,7 +748,22 @@ void loop() {
       state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 5)); // PURPLE
     }
   } else {
+      x_goal = 10;
+      y_goal = 0;
       updateSensorState();
+      BLA::Matrix<2> u_gtg = computeGoToGoal();
+      float theta_gtg = atan2(u_gtg(1), u_gtg(0)) * 180 / PI;
+      BLA::Matrix<2> u_ao = computeAvoidObstacle();
+      float theta_ao = atan2(u_ao(1), u_ao(0)) * 180 / PI;
+      BLA::Matrix<2> u_fw_l = computeFollowWall(FOLLOW_WALL_LEFT);
+      float theta_fw_l = atan2(u_fw_l(1), u_fw_l(0)) * 180 / PI;
+      BLA::Matrix<2> u_fw_r = computeFollowWall(FOLLOW_WALL_RIGHT);
+      float theta_fw_r = atan2(u_fw_r(1), u_fw_r(0)) * 180 / PI;
+      boolean isSlidingLeft = isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao);
+      boolean isSlidingRight = isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao);
+
+      Serial << "gtg = " << theta_gtg << " | ao = " << theta_ao << " | fw_l = " << theta_fw_l << " | fw_r = " << theta_fw_r << " | slidingLeft = " << isSlidingLeft << " | slidingRight = " << isSlidingRight << "\n";
+      
       // Wait for new data to arrive
       uint8_t len = readPacket(&bleuart, 500);
       if (len != 0) {
