@@ -45,6 +45,7 @@ enum RobotState {
   GO_TO_GOAL,
   FOLLOW_WALL,
   AVOID_OBSTACLE,
+  AVOID_OBSTACLE_AND_GO_TO_GOAL,
   STOPPED
 };
 
@@ -651,27 +652,32 @@ void loop() {
       boolean atObstacle = isAtObstacle();
       boolean atUnsafe = isAtUnsafe();
 
-      if (atObstacle && !atUnsafe && robot_state != FOLLOW_WALL) {
-        BLA::Matrix<2> u_gtg = computeGoToGoal();
-        BLA::Matrix<2> u_ao = computeAvoidObstacle();
-
-        if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
-          fw_direction = FOLLOW_WALL_LEFT;
-        } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
-          fw_direction = FOLLOW_WALL_RIGHT;
-        } else {
-          Serial.print("NO WALL TO FOLLOW");
-        }
-        setProgressPoint();
-        robot_state = FOLLOW_WALL;
-      }
-
       if (atUnsafe && robot_state != FOLLOW_WALL) {
         robot_state = AVOID_OBSTACLE;
       }
 
-      if (robot_state == FOLLOW_WALL) {
+      if (robot_state == GO_TO_GOAL) {
+        if (atObstacle) {
+          BLA::Matrix<2> u_gtg = computeGoToGoal();
+          BLA::Matrix<2> u_ao = computeAvoidObstacle(); 
+
+          if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
+            fw_direction = FOLLOW_WALL_LEFT;
+          } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
+            fw_direction = FOLLOW_WALL_RIGHT;
+          } else {
+            // AVOID_OBSTACLE_AND_GO_TO_GOAL
+            Serial.print("NO WALL TO FOLLOW");
+          }
+          setProgressPoint();
+          robot_state = FOLLOW_WALL;
+        }
+      } else if (robot_state == FOLLOW_WALL) {  
         if (hasMadeProgress() && !atUnsafe && !atObstacle) {
+          robot_state = GO_TO_GOAL;
+        }
+      } else if (robot_state == AVOID_OBSTACLE) {
+        if (!atUnsafe && !atObstacle) {
           robot_state = GO_TO_GOAL;
         }
       }
