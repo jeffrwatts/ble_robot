@@ -64,9 +64,11 @@ float dt = 0;
 
 float at_goal_distance = 5;
 float at_unsafe_distance = 10;
-float at_obstacle_distance = 18;
+float at_obstacle_distance = 17;
+float max_distance = 80;
+float epsilon = 3;
 
-float fw_distance = 23;
+float fw_distance = 20;
 float fw_progress_point = 1000;
 FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
@@ -119,9 +121,9 @@ BLA::Matrix<num_sensors, 2> sensorWorldPos = {0, 0,
                                               0, 0,
                                               0, 0};
 
-const uint16_t sensor_readings = 3;
+const uint16_t sensor_readings = 2;
 const uint16_t sensor_reading_delay = 10;
-const uint16_t sensor_readings_rolling_average = 3; 
+const uint16_t sensor_readings_rolling_average = 2; 
 
 void setup() {
   Serial.begin(9600);
@@ -503,7 +505,7 @@ void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2I
 
   float tempDistance = sensorDistance(2);
   if (sensorDistance(2) > centerSensitivity) {
-    sensorDistance(2) = 80;
+    sensorDistance(2) = max_distance;
   }
  
   int sensors = 3;
@@ -602,22 +604,14 @@ boolean isAtGoal() {
   return norm(toGoal) < at_goal_distance;
 }
 
-boolean isAny(float dist) {
-  boolean is_any = false;
+float minSensorDistance() {
+  float minDistance = max_distance;
     for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
-    if (sensorDistance(sensorIx) < dist) {
-      is_any = true;
+    if (sensorDistance(sensorIx) < minDistance) {
+      minDistance = sensorDistance(sensorIx);
     }
   }
-  return is_any;
-}
-
-boolean isAtObstacle() {
-  return isAny(at_obstacle_distance);
-}
-
-boolean isAtUnsafe() {
-  return isAny(at_unsafe_distance);
+  return minDistance;  
 }
 
 void setProgressPoint() {
@@ -626,7 +620,6 @@ void setProgressPoint() {
 }
 
 boolean hasMadeProgress() {
-  float epsilon = 2;
   BLA::Matrix<2> toGoal = { x - x_goal, y - y_goal };
   return norm(toGoal) < (fw_progress_point - epsilon);
 }
@@ -635,7 +628,7 @@ boolean hasMadeProgress() {
 void loop() {
   // put your main code here, to run repeatedly:
   if(!digitalRead(BUTTON_A)) {
-    runGoal(10, 0, true);
+    runGoal(8, 0, true);
   }
   if(!digitalRead(BUTTON_B)) {
       robot_state = STOPPED;
@@ -649,37 +642,40 @@ void loop() {
     updateSensorState();
 
     if (!isAtGoal()) {
-      boolean atObstacle = isAtObstacle();
-      boolean atUnsafe = isAtUnsafe();
-
-      if (atUnsafe && robot_state != FOLLOW_WALL) {
-        robot_state = AVOID_OBSTACLE;
-      }
+      float min_distance = minSensorDistance();
+      
+      BLA::Matrix<2> u_gtg = computeGoToGoal();
+      BLA::Matrix<2> u_ao = computeAvoidObstacle(); 
+      BLA::Matrix<2> u_fw_l = computeFollowWall(FOLLOW_WALL_LEFT);
+      BLA::Matrix<2> u_fw_r = computeFollowWall(FOLLOW_WALL_RIGHT);
+      BLA::Matrix<2> u_gtg_ao = (u_ao*0.3)+(u_gtg*0.7);
 
       if (robot_state == GO_TO_GOAL) {
-        if (atObstacle) {
-          BLA::Matrix<2> u_gtg = computeGoToGoal();
-          BLA::Matrix<2> u_ao = computeAvoidObstacle(); 
-
+        if (min_distance <= at_unsafe_distance) {
+          robot_state = AVOID_OBSTACLE;
+        } else if (min_distance <= at_obstacle_distance) {
+          robot_state = FOLLOW_WALL;
+          fw_direction = FOLLOW_WALL_LEFT;
+          setProgressPoint();
           if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
             fw_direction = FOLLOW_WALL_LEFT;
           } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
             fw_direction = FOLLOW_WALL_RIGHT;
-          } else {
-            // AVOID_OBSTACLE_AND_GO_TO_GOAL
-            Serial.print("NO WALL TO FOLLOW");
-          }
-          setProgressPoint();
-          robot_state = FOLLOW_WALL;
+          } 
         }
-      } else if (robot_state == FOLLOW_WALL) {  
-        if (hasMadeProgress() && !atUnsafe && !atObstacle) {
+      } else if (robot_state == FOLLOW_WALL) {
+        boolean stillSliding = isSlidingMode(fw_direction, u_gtg, u_ao);
+        if (!stillSliding && hasMadeProgress() && min_distance >= at_obstacle_distance) {
+          robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
+        }
+      } else {
+        if (min_distance < at_unsafe_distance) {
+          robot_state = AVOID_OBSTACLE;
+        } else if (min_distance < at_obstacle_distance+epsilon) {
+          robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
+        } else {
           robot_state = GO_TO_GOAL;
-        }
-      } else if (robot_state == AVOID_OBSTACLE) {
-        if (!atUnsafe && !atObstacle) {
-          robot_state = GO_TO_GOAL;
-        }
+        }      
       }
 
       float Kp = 0;
@@ -688,31 +684,35 @@ void loop() {
       switch (robot_state) {
         case GO_TO_GOAL: {
           Kp = 2;
-          v = 10.0;
-          vector = computeGoToGoal(); 
+          v = 12.0;
+          vector = u_gtg; 
           state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0)); // GREEN
-          //Serial.println("GO_TO_GOAL");
           break;
         }
         case FOLLOW_WALL: {
           Kp = 1.2;
-          v = 10.0;
-          vector = computeFollowWall(fw_direction); 
+          v = 12.0;
           if (fw_direction == FOLLOW_WALL_LEFT) {
+            vector = u_fw_l;
             state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0)); // YELLOW
-            //Serial.println("FOLLOW_WALL_LEFT");
           } else {
+            vector = u_fw_r;
             state_pixel.setPixelColor(0, state_pixel.Color(0, 0, 5)); // BLUE
-            //Serial.println("FOLLOW_WALL_RIGHT");
           }
+          break;
+        }
+        case AVOID_OBSTACLE_AND_GO_TO_GOAL: {
+          Kp = 3;
+          v = 10.0;
+          vector = u_gtg_ao; 
+          state_pixel.setPixelColor(0, state_pixel.Color(10, 5, 0)); // ORANGE
           break;
         }
         case AVOID_OBSTACLE: {
           Kp = 3;
           v = 5.0;
-          vector = computeAvoidObstacle(); 
+          vector = u_ao; 
           state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0)); // RED
-          //Serial.println("AVOID_OBSTACLE");
           break;
         }
         default: {
