@@ -64,11 +64,11 @@ float dt = 0;
 
 float at_goal_distance = 5;
 float at_unsafe_distance = 10;
-float at_obstacle_distance = 17;
+float at_obstacle_distance = 19;
 float max_distance = 80;
 float epsilon = 3;
 
-float fw_distance = 20;
+float fw_distance = 22;
 float fw_progress_point = 1000;
 FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
@@ -121,9 +121,9 @@ BLA::Matrix<num_sensors, 2> sensorWorldPos = {0, 0,
                                               0, 0,
                                               0, 0};
 
-const uint16_t sensor_readings = 2;
-const uint16_t sensor_reading_delay = 10;
-const uint16_t sensor_readings_rolling_average = 2; 
+const uint16_t sensor_readings = 3;
+const uint16_t sensor_reading_delay = 5;
+const uint16_t sensor_readings_rolling_average = 15; 
 
 void setup() {
   Serial.begin(9600);
@@ -505,7 +505,7 @@ void selectFollowWallPoints(FollowWallDirection fwDirection, int* p1Ix, int* p2I
 
   float tempDistance = sensorDistance(2);
   if (sensorDistance(2) > centerSensitivity) {
-    sensorDistance(2) = max_distance;
+    sensorDistance(2) = max_distance+10;
   }
  
   int sensors = 3;
@@ -650,7 +650,7 @@ void loop() {
       BLA::Matrix<2> u_fw_r = computeFollowWall(FOLLOW_WALL_RIGHT);
       BLA::Matrix<2> u_gtg_ao = (u_ao*0.3)+(u_gtg*0.7);
 
-      if (robot_state == GO_TO_GOAL) {
+      if (robot_state != FOLLOW_WALL) {
         if (min_distance <= at_unsafe_distance) {
           robot_state = AVOID_OBSTACLE;
         } else if (min_distance <= at_obstacle_distance) {
@@ -660,23 +660,19 @@ void loop() {
           if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
             fw_direction = FOLLOW_WALL_LEFT;
           } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
-            fw_direction = FOLLOW_WALL_RIGHT;
+            fw_direction = FOLLOW_WALL_LEFT;
           } 
-        }
-      } else if (robot_state == FOLLOW_WALL) {
-        boolean stillSliding = isSlidingMode(fw_direction, u_gtg, u_ao);
-        if (!stillSliding && hasMadeProgress() && min_distance >= at_obstacle_distance) {
-          robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
-        }
-      } else {
-        if (min_distance < at_unsafe_distance) {
-          robot_state = AVOID_OBSTACLE;
         } else if (min_distance < at_obstacle_distance+epsilon) {
           robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
         } else {
           robot_state = GO_TO_GOAL;
-        }      
-      }
+        } 
+      } else { //(robot_state == FOLLOW_WALL)
+        boolean stillSliding = isSlidingMode(fw_direction, u_gtg, u_ao);
+        if (!stillSliding && hasMadeProgress() && min_distance >= at_obstacle_distance) {
+          robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
+        }
+      } 
 
       float Kp = 0;
       float v = 0.0;
@@ -690,7 +686,7 @@ void loop() {
           break;
         }
         case FOLLOW_WALL: {
-          Kp = 1.2;
+          Kp = 1.4;
           v = 12.0;
           if (fw_direction == FOLLOW_WALL_LEFT) {
             vector = u_fw_l;
@@ -705,7 +701,7 @@ void loop() {
           Kp = 3;
           v = 10.0;
           vector = u_gtg_ao; 
-          state_pixel.setPixelColor(0, state_pixel.Color(10, 5, 0)); // ORANGE
+          state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 5)); // AQUA
           break;
         }
         case AVOID_OBSTACLE: {
