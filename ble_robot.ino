@@ -577,16 +577,23 @@ void loop() {
         if (min_distance <= at_unsafe_distance) {
           robot_state = AVOID_OBSTACLE;
         } else if (min_distance <= at_obstacle_distance) {
-          robot_state = FOLLOW_WALL;
-          fw_direction = FOLLOW_WALL_LEFT;
-          setProgressPoint();
           if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
+            robot_state = FOLLOW_WALL;
             fw_direction = FOLLOW_WALL_LEFT;
+            setProgressPoint();
           } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
+            robot_state = FOLLOW_WALL;
             fw_direction = FOLLOW_WALL_RIGHT;
-          } 
+            setProgressPoint();
+          } else {
+            // We're closer, shift more to avoid obstacle
+            robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
+            u_gtg_ao = (u_ao*0.7)+(u_gtg*0.3);
+          }
         } else if (min_distance < at_obstacle_distance+epsilon) {
+          // We're getting close to something.  Start to shift away from goal to avoid obstacle.
           robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
+          u_gtg_ao = (u_ao*0.3)+(u_gtg*0.7);
         } else {
           robot_state = GO_TO_GOAL;
         } 
@@ -594,6 +601,7 @@ void loop() {
         boolean stillSliding = isSlidingMode(fw_direction, u_gtg, u_ao);
         if (!stillSliding && hasMadeProgress() && min_distance >= at_obstacle_distance) {
           robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
+          u_gtg_ao = (u_ao*0.3)+(u_gtg*0.7);
         }
       } 
 
