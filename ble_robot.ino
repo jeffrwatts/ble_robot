@@ -64,11 +64,11 @@ float dt = 0;
 
 float at_goal_distance = 5;
 float at_unsafe_distance = 10;
-float at_obstacle_distance = 19;
+float at_obstacle_distance = 20;
 float max_distance = 80;
 float epsilon = 3;
 
-float fw_distance = 22;
+float fw_distance = 24;
 float fw_progress_point = 1000;
 FollowWallDirection fw_direction = FOLLOW_WALL_LEFT;
 
@@ -299,9 +299,7 @@ void updateSensorState() {
     for (int sensorIx = 0; sensorIx < num_sensors; sensorIx++) {
       sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(sensorIx));
       sensorDistance(sensorIx) = convert_to_cm_1080(sensorValue(sensorIx));
-      if (sensorIx == 4) {
-        sensorDistance(4) = 80;
-      }
+
       //Serial << "sensor("<<sensorIx<<"): " << sensorDistance(sensorIx) << " | ";
       BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
       float sensor_x = sensorGeometry(sensorIx, 0);
@@ -357,94 +355,29 @@ void computeVelocitiesFromVector(BLA::Matrix<2> vector, float Kp, float* w, floa
   e_k_prev = e_k;
 }
 
-void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
-  float vel_r = 0;
-  float vel_l = 0;
-  
-  if (abs(v) > 0) {    
-    // 1. Limit v to be some value between the combined motors output to be vel_max and vel_min.
-    //    Plug in vel_r = vel_max and vel_l = vel_max into diffToUni to get (R/2)*(2*vel_max) or R*vel_max
-    //    Plug in vel_r = vel_min and vel_l = vel_min into diffToUni to get (R/2)*(2*vel_min) or R*vel_min
-    float v_lim = max(min(abs(v), R*vel_max), R*vel_min);
-    //if (v_lim != abs(v)) {
-    //  Serial.print("Clip v = ");
-    //  Serial.print(v);
-    //  Serial.print(" to ");
-    //  Serial.println(v_lim);
-    //}
+void computeWheelVelocities (float v_desired, float w, int* r_speed, int* l_speed) {
+  boolean found = false;
+  float w_adj = min(w, PI/2);
+  float v_current = v_desired;
+  float vr = 0;
+  float vl = 0;
+  float v_epsilon = 0.2;
+  float v_dec  = 0.1;
 
-    // 2. Limit w to be some value between the combined motors output to be within vel_max and vel_min
-    //    Plug in vel_r = vel_max and vel_l = vel_min into diffToUni to get R/L*(vel_max-vel_min).
-    //    The minimum is simply 0.
-    float w_lim = max(min(abs(w), (R/L)*(vel_max-vel_min)), 0);
-    //if (w_lim != abs(w)) {
-    //  Serial.print("Clip w = ");
-    //  Serial.print(w);
-    //  Serial.print(" to ");
-    //  Serial.println(w_lim);
-    //}
-    
-    // 3. With these clipped values, compute the right and left wheel velocities.
-    float vel_r_d = 0;
-    float vel_l_d = 0;
-    uniToDiff(v_lim, w_lim, &vel_r_d, &vel_l_d);
-    
-    // 4. Take the max and min for any shifting and adjust.
-    float vel_rl_max = max(vel_r_d, vel_l_d);
-    float vel_rl_min = min(vel_r_d, vel_l_d);
-
-    // 5. Shift vel_r and vel_l if they exceed max/min vel
-    if (vel_rl_max > vel_max) {
-        //Serial.print("Additional Shift down: vel_rl_max= ");
-        //Serial.print(vel_rl_max);
-        //Serial.print(" | vel_max= ");
-        //Serial.println(vel_max);
-        vel_r = vel_r_d - (vel_rl_max-vel_max);
-        vel_l = vel_l_d - (vel_rl_max-vel_max);
-    } else if (vel_rl_min < vel_min) {
-        vel_r = vel_r_d + (vel_min-vel_rl_min);
-        vel_l = vel_l_d + (vel_min-vel_rl_min);
-        //Serial.println("Additional Shift up");
+  while (found == false && v_current > 0) {
+    uniToDiff(v_current, w_adj, &vr, &vl);
+    if ((abs(vr) < vel_max-v_epsilon) && (abs(vr) > vel_min+v_epsilon) && (abs(vl) < vel_max-v_epsilon) && (abs(vl) > vel_min+v_epsilon)) {
+      found = true;  
     } else {
-        vel_r = vel_r_d;
-        vel_l = vel_l_d;
-    }
-    
-    // 6. Fix signs (Always either both positive or negative)
-    float v_shift = 0;
-    float w_shift = 0;
-    diffToUni(vel_r, vel_l, &v_shift, &w_shift);
-    
-    v = sign(v)*v_shift;
-    w = sign(w)*w_shift;
-  } else {
-    // Robot is stationary, so we can either not rotate, or
-    // rotate with some minimum/maximum angular velocity
-    float w_min = R/L*(2*vel_min);
-    float w_max = R/L*(2*vel_max);
-    
-    if (abs(w) > w_min) {
-        w = sign(w)*max(min(abs(w), w_max), w_min);
-    } else {
-        w = 0;
+      v_current -= v_dec;
     }
   }
-  
-  uniToDiff(v, w, &vel_r, &vel_l);
+
+  Serial << "v_desired = " << v_desired << " | w_desired = " << w << " | v_selected = " << v_current << " | w_selected = " << w_adj << " | vr = " << vr << " | vl = " << vl << "\n"; 
 
   // Double check motor velocities are within safe range.
-  float vel_r_safe = max(min(abs(vel_r), vel_max), vel_min);
-  float vel_l_safe = max(min(abs(vel_l), vel_max), vel_min);
-
-  //if (abs(vel_r) != vel_r_safe) {
-  //  Serial.print("vel_r is outside of safe: ");
-  //  Serial.println(vel_r);
-  //}
-
-  //if (abs(vel_l) != vel_l_safe) {
-  //  Serial.print("vel_l is outside of safe: ");
-  //  Serial.println(vel_l);
-  //}
+  float vel_r_safe = max(min(abs(vr), vel_max), vel_min);
+  float vel_l_safe = max(min(abs(vl), vel_max), vel_min);
 
   // Convert to motor speed.
   float r_speed_calc = floor(((vel_r_safe / (2 * PI)) * motor_slope) + motor_intersect);
@@ -453,18 +386,8 @@ void computeWheelVelocities (float v, float w, int* r_speed, int* l_speed) {
   long r_speed_safe = max(min(abs(r_speed_calc), 255), 50);
   long l_speed_safe = max(min(abs(l_speed_calc), 255), 50);
 
-  //if (r_speed_calc != r_speed_safe) {
-  //  Serial.print("r_speed is outside of safe: ");
-  //  Serial.println(r_speed_calc);
-  //}
-
-  //if (l_speed_calc != l_speed_safe) {
-  //  Serial.print("l_speed is outside of safe: ");
-  //  Serial.println(l_speed_calc);
-  //}
-
-  *r_speed = sign(vel_r)*r_speed_safe;
-  *l_speed = sign(vel_l)*l_speed_safe;
+  *r_speed = sign(vr)*r_speed_safe;
+  *l_speed = sign(vl)*l_speed_safe;
 }
 
 // Behaviors
@@ -660,7 +583,7 @@ void loop() {
           if (isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao)) {
             fw_direction = FOLLOW_WALL_LEFT;
           } else if (isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao)) {
-            fw_direction = FOLLOW_WALL_LEFT;
+            fw_direction = FOLLOW_WALL_RIGHT;
           } 
         } else if (min_distance < at_obstacle_distance+epsilon) {
           robot_state = AVOID_OBSTACLE_AND_GO_TO_GOAL;
@@ -679,15 +602,15 @@ void loop() {
       BLA::Matrix<2> vector;
       switch (robot_state) {
         case GO_TO_GOAL: {
-          Kp = 2;
-          v = 12.0;
+          Kp = 1.0;
+          v = 10.0;
           vector = u_gtg; 
           state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 0)); // GREEN
           break;
         }
         case FOLLOW_WALL: {
-          Kp = 1.4;
-          v = 12.0;
+          Kp = 1.0;
+          v = 10.0;
           if (fw_direction == FOLLOW_WALL_LEFT) {
             vector = u_fw_l;
             state_pixel.setPixelColor(0, state_pixel.Color(5, 5, 0)); // YELLOW
@@ -698,15 +621,15 @@ void loop() {
           break;
         }
         case AVOID_OBSTACLE_AND_GO_TO_GOAL: {
-          Kp = 3;
+          Kp = 1.0;
           v = 10.0;
           vector = u_gtg_ao; 
           state_pixel.setPixelColor(0, state_pixel.Color(0, 5, 5)); // AQUA
           break;
         }
         case AVOID_OBSTACLE: {
-          Kp = 3;
-          v = 5.0;
+          Kp = 3.0;
+          v = 6.0;
           vector = u_ao; 
           state_pixel.setPixelColor(0, state_pixel.Color(5, 0, 0)); // RED
           break;
