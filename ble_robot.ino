@@ -64,9 +64,9 @@ float dt = 0;
 
 float at_goal_distance = 5;
 float at_unsafe_distance = 10;
-float at_obstacle_distance = 20;
+float at_obstacle_distance = 19;
 float max_distance = 80;
-float epsilon = 3;
+float epsilon = 2;
 
 float fw_distance = 24;
 float fw_progress_point = 1000;
@@ -85,8 +85,8 @@ float e_k_prev = 0;
 
 
 // robot characteristics
-float R = 3.35; // diameter 68.5 mm.  R in feet 0.10991
-float L = 14.923; // in cm.  5 7/8" = 0.47917 feet.
+float R = 3.4; // diameter 68 mm.
+float L = 15.1; // 151 mm.
 float ticks_per_rev = 3575.0855;
 float cm_per_tick = 2*PI*R/ticks_per_rev;
 
@@ -106,11 +106,11 @@ float y_goal = 0;
 // Sensors
 const int num_sensors = 5;
 
-BLA::Matrix<num_sensors,3> sensorGeometry = {-8.8900,  7.46125, PI/2,       // x = 5.5" - 2" (wheel) * 2.54 in cm | y = (5 7/8" / 2) * 2.54 in cm.
-                                             -0.0000,  7.14375, PI/4,       // x = 2" - 2" (wheel) * 2.54 in cm | y = ((5 7/8" / 2) - 1/8) * 2.54 in cm.
-                                              5.3975,  0.00000, 0,          // x= (2" + 1/8) * 2.54 in cm | y = 0
-                                             -0.0000, -7.14375, -PI/4,
-                                             -8.8900, -7.46125, -PI/2};
+BLA::Matrix<num_sensors,3> sensorGeometry = {-8.20,  7.33, PI/2,       // x = -82 mm; y = 73.3 mm
+                                             -0.00,  6.65, PI/4,       // x = 0 mm ;  y = 66.5 mm
+                                              5.50,  0.00, 0,          // x = 55 mm;  y = 0 mm
+                                             -0.00, -6.65, -PI/4,      // x = 0 mm;   y = -66.5 mm
+                                             -8.20, -7.33, -PI/2};     // x = -82mm;  y = 73.3 mm
 
 BLA::Matrix<num_sensors> sensorValue = {0, 0, 0, 0, 0};
 BLA::Matrix<num_sensors> sensorDistance = {0, 0, 0, 0, 0};
@@ -300,7 +300,7 @@ void updateSensorState() {
       sensorValue(sensorIx) = approxRollingAverage(sensorValue(sensorIx), adc.readADC(sensorIx));
       sensorDistance(sensorIx) = convert_to_cm_1080(sensorValue(sensorIx));
 
-      //Serial << "sensor("<<sensorIx<<"): " << sensorDistance(sensorIx) << " | ";
+      Serial << "sensor("<<sensorIx<<"): " << sensorDistance(sensorIx) << " | ";
       BLA::Matrix<3> sensorPos = {sensorDistance(sensorIx), 0, 1};
       float sensor_x = sensorGeometry(sensorIx, 0);
       float sensor_y = sensorGeometry(sensorIx, 1);
@@ -310,7 +310,7 @@ void updateSensorState() {
       sensorWorldPos(sensorIx, 0) = worldPos(0);
       sensorWorldPos(sensorIx, 1) = worldPos(1);
     }
-    //Serial.println();
+    Serial.println();
     delay(sensor_reading_delay);
   }
 }
@@ -497,6 +497,15 @@ BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection);
 BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
   int p1Ix, p2Ix;
   selectFollowWallPoints(fwDirection, &p1Ix, &p2Ix);
+
+  float fw_adjusted = fw_distance;
+
+  // Not sure why this adjustment is needed, but appears to be so from measurements.
+  if (fwDirection == FOLLOW_WALL_LEFT) {
+    fw_adjusted -= 4;
+  } else {
+    fw_adjusted += 2;
+  }
   
   BLA::Matrix<2> p1 = { sensorWorldPos(p1Ix, 0), sensorWorldPos(p1Ix, 1) };
   BLA::Matrix<2> p2 = { sensorWorldPos(p2Ix, 0), sensorWorldPos(p2Ix, 1) };
@@ -516,7 +525,7 @@ BLA::Matrix<2> computeFollowWall(FollowWallDirection fwDirection) {
   BLA::Matrix<2> u_fw_pp = u_fw_p/norm(u_fw_p);
 
   // 3. Find a vector that goes in the opposite direction and multiple by the follow wall distance. 
-  BLA::Matrix<2> u_fw = (u_fw_tp*fw_distance)+(u_fw_p-u_fw_pp*fw_distance);
+  BLA::Matrix<2> u_fw = (u_fw_tp*fw_distance)+(u_fw_p-u_fw_pp*fw_adjusted);
     
   return u_fw;
 }
@@ -695,7 +704,7 @@ void loop() {
       boolean isSlidingLeft = isSlidingMode (FOLLOW_WALL_LEFT, u_gtg, u_ao);
       boolean isSlidingRight = isSlidingMode (FOLLOW_WALL_RIGHT, u_gtg, u_ao);
 
-      Serial << "gtg = " << theta_gtg << " | ao = " << theta_ao << " | fw_l = " << theta_fw_l << " | fw_r = " << theta_fw_r << " | slidingLeft = " << isSlidingLeft << " | slidingRight = " << isSlidingRight << "\n";
+      //Serial << "gtg = " << theta_gtg << " | ao = " << theta_ao << " | fw_l = " << theta_fw_l << " | fw_r = " << theta_fw_r << " | slidingLeft = " << isSlidingLeft << " | slidingRight = " << isSlidingRight << "\n";
       
       // Wait for new data to arrive
       uint8_t len = readPacket(&bleuart, 500);
